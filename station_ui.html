@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Станція ESC</title>
+<style>
+:root{
+  --bg:#f4f5f7; --card:#ffffff; --text:#1c2230; --muted:#6a7385; --line:#dde1e8;
+  --accent:#2457d6; --accent-t:#ffffff; --ok:#17803d; --ok-bg:#e4f5ea; --bad:#c62828; --bad-bg:#fdeaea;
+  --warn:#9a6700; --warn-bg:#fff4d6; --run:#2457d6; --run-bg:#e6edfd; --idle-bg:#eceef2;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#14171d; --card:#1d222b; --text:#e8ebf1; --muted:#98a1b3; --line:#2f3643;
+    --accent:#6c93ff; --accent-t:#0e1320; --ok:#5ed38a; --ok-bg:#16301f; --bad:#ff7b7b; --bad-bg:#3a1a1a;
+    --warn:#f0c14b; --warn-bg:#3a3012; --run:#6c93ff; --run-bg:#1b2745; --idle-bg:#262c37;}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;font-weight:600}
+header .sub{color:var(--muted);font-size:13px}
+header .sp{flex:1}
+.demo{background:var(--warn-bg);color:var(--warn);padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600}
+main{display:grid;grid-template-columns:300px 1fr;gap:16px;padding:16px 20px;max-width:1300px;margin:0 auto}
+@media (max-width:820px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.units{display:flex;flex-direction:column;gap:10px}
+.unit{display:grid;grid-template-columns:34px 1fr;gap:10px;align-items:center;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.unit.cur{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.num{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;background:var(--idle-bg);color:var(--muted)}
+.unit.PASS .num{background:var(--ok-bg);color:var(--ok)} .unit.FAIL .num{background:var(--bad-bg);color:var(--bad)}
+.unit.running .num,.unit.waiting .num{background:var(--run-bg);color:var(--run)}
+.uname{font-weight:600} .umeta{font-size:12.5px;color:var(--muted)}
+.chip{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600;background:var(--idle-bg);color:var(--muted);margin-right:6px}
+.chip.PASS{background:var(--ok-bg);color:var(--ok)} .chip.FAIL{background:var(--bad-bg);color:var(--bad)}
+.chip.running,.chip.waiting{background:var(--run-bg);color:var(--run)}
+.chip.skipped{background:var(--warn-bg);color:var(--warn)}
+h2{margin:0 0 6px;font-size:21px} h3{margin:16px 0 8px;font-size:15px}
+.muted{color:var(--muted)} .small{font-size:13px}
+.btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+button{font:inherit;padding:9px 18px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+button.primary{background:var(--accent);color:var(--accent-t);border-color:var(--accent);font-weight:600}
+button.danger{color:var(--bad);border-color:var(--bad)}
+button:disabled{opacity:.45;cursor:not-allowed}
+label.chk{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:9px;margin:8px 0;cursor:pointer}
+label.chk input{margin-top:3px;width:18px;height:18px}
+.banner{padding:14px 16px;border-radius:10px;margin:10px 0;font-weight:600}
+.banner.ok{background:var(--ok-bg);color:var(--ok)} .banner.bad{background:var(--bad-bg);color:var(--bad)}
+.banner.warn{background:var(--warn-bg);color:var(--warn)} .banner.run{background:var(--run-bg);color:var(--run)}
+.banner .d{font-weight:400;font-size:14px;margin-top:4px;word-break:break-word}
+.steps{list-style:none;margin:8px 0;padding:0}
+.steps li{display:grid;grid-template-columns:26px 1fr;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
+.steps li:last-child{border-bottom:0}
+.ic{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--idle-bg);color:var(--muted)}
+.ic.PASS{background:var(--ok-bg);color:var(--ok)} .ic.FAIL{background:var(--bad-bg);color:var(--bad)} .ic.SKIP{background:var(--idle-bg);color:var(--muted)}
+.ic.cur{background:var(--run-bg);color:var(--run)}
+.spin{width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sp 0.8s linear infinite;display:inline-block}
+@keyframes sp{to{transform:rotate(360deg)}}
+.sd{font-size:12.5px;color:var(--muted);word-break:break-word}
+.kv{display:flex;gap:18px;flex-wrap:wrap;margin:8px 0}
+.kv div{background:var(--idle-bg);border-radius:8px;padding:6px 12px;font-size:13.5px}
+.kv b{display:block;font-size:11.5px;font-weight:500;color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:12px}
+.logbox{margin:16px 20px 24px;max-width:1260px}
+@media (min-width:1340px){.logbox{margin-left:auto;margin-right:auto}}
+pre{margin:8px 0 0;max-height:240px;overflow:auto;background:#0f131a;color:#cdd6e6;padding:12px;border-radius:9px;font:12.5px/1.45 Consolas,monospace;white-space:pre-wrap}
+details summary{cursor:pointer;font-weight:600}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;padding:20px;z-index:5}
+.modal.on{display:flex}
+.modal .card{max-width:640px;width:100%;max-height:90vh;overflow:auto}
+.frm{display:grid;grid-template-columns:200px 1fr;gap:8px 12px;align-items:center}
+@media (max-width:600px){.frm{grid-template-columns:1fr}}
+.frm label{font-size:13.5px;color:var(--muted)}
+input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);width:100%}
+.err{color:var(--bad);font-weight:600;margin-top:10px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Станція прошивки та тесту ESC</h1><div class="sub" id="hsub"></div></div>
+  <span id="demo" class="demo" style="display:none">ДЕМО</span>
+  <span class="sp"></span>
+  <button id="btnSet">Налаштування</button>
+</header>
+<main>
+  <section class="units" id="units"></section>
+  <section class="card" id="panel"></section>
+</main>
+<div class="logbox card"><details id="logd" open><summary>Журнал</summary><pre id="log"></pre></details></div>
+
+<div class="modal" id="modal"><div class="card">
+  <h2>Налаштування</h2>
+  <div class="small muted">Шляхи без диска рахуються від папки програми. Змінювати можна лише поза серією.</div>
+  <div class="frm" id="frm" style="margin-top:12px"></div>
+  <div class="err" id="serr"></div>
+  <div class="btns"><button class="primary" id="sSave">Зберегти</button><button id="sCancel">Закрити</button></div>
+</div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const STAT={pending:"Очікує",waiting:"Чекає підключення",running:"Іде",PASS:"Пройдено",FAIL:"Помилка",skipped:"Пропущено"};
+let S=null, checks={}, ackWarn=false, selected=null, lastKey="", startErr="";
+function pos(){const i=S.sel.indexOf(S.current);return {n:i+1,total:S.sel.length,last:i===S.sel.length-1};}
+
+async function post(url,body){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});return r.json();}
+const act=(a,extra)=>post("/api/action",Object.assign({action:a},extra||{}));
+
+
+function renderUnits(){
+  $("units").innerHTML=S.units.map((u,i)=>{
+    const cur=i===S.current?" cur":"";
+    const inSeries=S.phase==="idle"||S.sel.includes(i);
+    let meta=`<span class="chip ${u.status}">${inSeries?(STAT[u.status]||u.status):"Не в серії"}</span>`;
+    let extra="";
+    if(u.status==="PASS"&&u.motor) extra=`<div class="umeta">R ${u.motor.R_mohm} мОм · flux ${u.motor.flux_mWb} мВб</div>`;
+    if(u.status==="FAIL"&&u.error) extra=`<div class="umeta" style="color:var(--bad)">${esc(u.error.slice(0,90))}</div>`;
+    if(u.uuid) extra+=`<div class="umeta">UUID …${esc(u.uuid.slice(-8))}${u.fw?" · fw "+esc(u.fw):""}</div>`;
+    return `<div class="unit ${u.status}${cur}"><div class="num">${i+1}</div><div><div class="uname">${esc(u.name)}</div>${meta}${extra}</div></div>`;
+  }).join("");
+}
+
+function stepsHtml(u){
+  const by={}; u.steps.forEach(s=>by[s.step]=s);
+  const names=S.plan.slice(); u.steps.forEach(s=>{if(!names.includes(s.step))names.push(s.step)});
+  const run=S.phase==="running";
+  return `<ul class="steps">`+names.map(n=>{
+    const s=by[n]; let ic="·",cls="";
+    if(s){ic=s.status==="PASS"?"✓":s.status==="FAIL"?"✕":"–";cls=s.status;}
+    else if(run&&S.stage===n){ic='<span class="spin"></span>';cls="cur";}
+    const det=s&&s.detail?`<div class="sd">${esc(s.detail)}</div>`:(run&&S.stage===n&&S.progress?`<div class="sd">${esc(S.progress)}</div>`:"");
+    return `<li><span class="ic ${cls}">${ic}</span><div><div>${esc(n)}</div>${det}</div></li>`;
+  }).join("")+`</ul>`;
+}
+
+function maxRpm(){
+  const e=String(S.cfg.test_erpm).split(",").map(x=>parseFloat(x)).filter(x=>!isNaN(x));
+  if(!e.length||!S.poles)return null; return {erpm:Math.max(...e),rpm:Math.round(Math.max(...e)/(S.poles/2))};
+}
+
+function panelIdle(){
+  if(selected===null) selected=S.units.map(u=>u.code);
+  const f=S.cfg.fw_mode, fwt=f==="auto"?"шити, лише якщо версія не "+esc(S.cfg.fw_version):f==="force"?"шити завжди":"не шити";
+  return `<h2>Готово до запуску</h2>
+  <div class="muted">Програма по черзі проведе чотири комплекти: підкаже, який ESC підключити, і виконає прошивку, налаштування та тест.</div>
+  <h3>Які комплекти перевіряти</h3>
+  ${S.units.map(u=>`<label class="chk"><input type="checkbox" data-sel="${u.code}" ${selected.includes(u.code)?"checked":""}><div><b>${esc(u.name)}</b></div></label>`).join("")}
+  <div class="kv"><div><b>Прошивка</b>${fwt}</div><div><b>Тест</b>${esc(S.cfg.test_mode==="rpm"?"за швидкістю":"за шпаруватістю")}, ${esc(S.cfg.test_erpm)} ерпм</div><div><b>Плата</b>${esc(S.cfg.hw_name)}</div></div>
+  ${startErr?`<div class="err">${esc(startErr)}</div>`:""}
+  <div class="btns"><button class="primary" id="bStart" ${selected.length?"":"disabled"}>Почати серію (повна)</button>
+  <button id="bQuick" ${selected.length?"":"disabled"}>Швидкий тест</button></div>
+  <div class="muted small" style="margin-top:8px"><b>Швидкий тест</b> — лише перевірка обертання на ${esc(S.cfg.test_erpm)} ерпм (вперед і назад) та вимір струму. Без прошивки, скидання, завантаження налаштувань і калібрувань; конфіг ESC не змінюється (на час тесту застосунок вимикається, а потім повертається як було).</div>`;
+}
+
+function panelConnect(){
+  const u=S.units[S.current], P=pos();
+  const key=S.current+"-"+S.attempt; if(lastKey!==key){checks={};ackWarn=false;lastKey=key;}
+  const m=maxRpm();
+  const c=[
+    `Відключіть USB від попереднього ESC. Підключіть кабель USB до ESC «<b>${esc(u.name)}</b>» (підключений має бути лише він).`,
+    `Подайте живлення від акумулятора на цей ESC. Мотор і датчики Холла підключені.${S.quick?" Налаштування ESC вже мають бути завантажені (швидкий тест їх не чіпає).":""}`,
+    `Мотор закріплений і вільно обертається${m?` (на тесті він розженеться до ${m.erpm} ерпм, близько ${m.rpm} об/хв)`:""}. Поруч немає нічого, за що можна зачепитися.`
+  ];
+  const all=c.every((_,i)=>checks[i])&&(!S.warn||ackWarn);
+  return `<div class="muted small">Комплект ${P.n} з ${P.total}</div>
+  <h2>${esc(u.name)} </h2>
+  ${S.quick?`<div class="banner run">Режим: ШВИДКИЙ ТЕСТ — без прошивки та налаштувань</div>`:""}
+  ${S.message?`<div class="banner bad">${esc(S.message)}</div>`:""}
+  ${S.warn?`<div class="banner warn">${esc(S.warn)}<div class="d"><label style="cursor:pointer"><input type="checkbox" id="ackw" ${ackWarn?"checked":""}> Підтверджую, що підключено потрібний ESC</label></div></div>`:""}
+  ${c.map((t,i)=>`<label class="chk"><input type="checkbox" data-chk="${i}" ${checks[i]?"checked":""}><div>${t}</div></label>`).join("")}
+  <div class="btns"><button class="primary" id="bGo" ${all?"":"disabled"}>Старт</button>
+  <button id="bSkip">Пропустити комплект</button><button class="danger" id="bAbort">Завершити серію</button></div>`;
+}
+
+function panelChecking(){
+  const u=S.units[S.current];
+  return `<h2>${esc(u.name)}</h2><div class="banner run"><span class="spin"></span>&nbsp; Шукаю ESC і перевіряю плату…</div>`;
+}
+
+function panelRunning(){
+  const u=S.units[S.current];
+  const d=S.device?`<div class="kv"><div><b>Плата</b>${esc(S.device.hw)}</div><div><b>Прошивка</b>${S.device.major}.${String(S.device.minor).padStart(2,"0")}</div><div><b>UUID</b>…${esc(S.device.uuid.slice(-8))}</div></div>`:"";
+  const P=pos();
+  return `<div class="muted small">Комплект ${P.n} з ${P.total}</div>
+  <h2>${esc(u.name)}: виконується</h2>${d}
+  <div class="banner warn">Не відключайте USB і живлення. Мотор обертатиметься.</div>
+  ${stepsHtml(u)}
+  <div class="btns"><button class="danger" id="bStop">Зупинити комплект</button></div>`;
+}
+
+function panelDone(){
+  const u=S.units[S.current], ok=u.status==="PASS", P=pos(), last=P.last;
+  let info="";
+  if(ok){
+    const m=u.motor?`<div><b>R / L / flux</b>${u.motor.R_mohm} мОм / ${u.motor.L_uH} мкГн / ${u.motor.flux_mWb} мВб</div>`:"";
+    const h=u.hall_gaps?`<div><b>Холл, проміжки</b>${u.hall_gaps.join("°, ")}°</div>`:"";
+    info=`<div class="kv">${m}${h}${u.fw?`<div><b>Прошивка</b>${esc(u.fw)}</div>`:""}</div>`;
+  }
+  const cur=(u.test_steps&&u.test_steps.length)?`<h3>Швидкість і струм по ступенях</h3><div style="overflow:auto"><table><thead><tr><th>Ступінь</th><th>ерпм</th><th>об/хв</th><th>I мотора макс, А</th><th>I мотора сер, А</th><th>I батареї макс, А</th><th>I батареї сер, А</th></tr></thead><tbody>`+
+    u.test_steps.map(t=>`<tr><td>${esc(t.target)}</td><td>${t.erpm}</td><td>${t.rpm}</td><td>${t.i_motor_max}</td><td>${t.i_motor_avg}</td><td>${t.i_in_max}</td><td>${t.i_in_avg}</td></tr>`).join("")+
+    `</tbody></table></div><div class="muted small">Макс — по всій ступені (включно з розгоном), середнє — за останню секунду сталого режиму.</div>`:"";
+  return `<div class="muted small">Комплект ${P.n} з ${P.total}</div>
+  <h2>${esc(u.name)}${S.quick?' <span class="chip">швидкий тест</span>':""}</h2>
+  <div class="banner ${ok?"ok":"bad"}">${ok?(S.quick?"Тест пройдено":"Комплект пройшов усі перевірки"):"Комплект не пройшов"}${!ok&&u.error?`<div class="d">${esc(u.error)}</div>`:""}</div>
+  ${info}${cur}${u.test&&!cur?`<div class="small muted">Тест: ${esc(u.test)}</div>`:""}
+  <h3>Кроки</h3>${stepsHtml(u)}
+  <div class="btns">
+   ${ok?`<button class="primary" id="bNext">${last?"До підсумків":"Далі: наступний комплект"}</button><button id="bRetry">Повторити</button>`
+       :`<button class="primary" id="bRetry">Повторити</button><button id="bNext2">${last?"До підсумків":"Пропустити й перейти далі"}</button>`}
+   <button class="danger" id="bAbort">Завершити серію</button></div>
+  ${ok&&!last?`<div class="small muted" style="margin-top:8px">Перед наступним комплектом відключіть живлення та USB від цього ESC.</div>`:""}`;
+}
+
+function panelFinished(){
+  const rows=S.units.map(u=>{
+    const m=u.motor?`${u.motor.R_mohm} / ${u.motor.L_uH} / ${u.motor.flux_mWb}`:"—";
+    return `<tr><td><b>${esc(u.name)}</b></td><td><span class="chip ${u.status}">${STAT[u.status]||u.status}</span></td>
+      <td>${u.uuid?"…"+esc(u.uuid.slice(-8)):"—"}</td><td>${esc(u.fw||"—")}</td><td>${m}</td>
+      <td>${u.hall_gaps?u.hall_gaps.join("°, ")+"°":"—"}</td><td class="small">${esc(u.test||u.error||"—")}</td></tr>`;}).join("");
+  const done=S.units.filter(u=>u.status==="PASS").length, tot=S.units.filter(u=>u.status!=="pending").length;
+  return `<h2>Підсумки серії</h2>
+  <div class="banner ${done===tot&&tot>0?"ok":"warn"}">Пройдено ${done} з ${tot}</div>
+  <div style="overflow:auto"><table><thead><tr><th>Комплект</th><th>Результат</th><th>UUID</th><th>fw</th><th>R мОм / L мкГн / flux мВб</th><th>Холл</th><th>Тест / помилка</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="btns"><button class="primary" id="bOpen">Відкрити папку звітів</button>
+  ${S.summary_csv?`<a href="/api/csv"><button>Завантажити CSV</button></a>`:""}
+  <button id="bNew">Нова серія</button></div>
+  <div class="small muted" style="margin-top:8px">${esc(S.run_dir)}</div>`;
+}
+
+function render(){
+  $("demo").style.display=S.demo?"":"none";
+  $("hsub").textContent=`${S.cfg.hw_name} · fw ${S.cfg.fw_version}`;
+  renderUnits();
+  const ph=S.phase;
+  const html=ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
+    :ph==="running"?panelRunning():ph==="unit_done"?panelDone():panelFinished();
+  // перемальовуємо панель лише якщо змінився вміст (щоб не збивати фокус і галочки)
+  if($("panel").dataset.h!==html){$("panel").innerHTML=html;$("panel").dataset.h=html;bind();}
+  const pre=$("log"), atEnd=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-30;
+  const txt=S.log.join("\n"); if(pre.textContent!==txt){pre.textContent=txt; if(atEnd)pre.scrollTop=pre.scrollHeight;}
+}
+
+function bind(){
+  document.querySelectorAll("[data-sel]").forEach(e=>e.onchange=()=>{selected=[...document.querySelectorAll("[data-sel]")].filter(x=>x.checked).map(x=>x.dataset.sel);$("panel").dataset.h="";render();});
+  document.querySelectorAll("[data-chk]").forEach(e=>e.onchange=()=>{checks[e.dataset.chk]=e.checked;$("panel").dataset.h="";render();});
+  const g=id=>$(id);
+  if(g("ackw"))g("ackw").onchange=e=>{ackWarn=e.target.checked;$("panel").dataset.h="";render();};
+  if(g("bQuick"))g("bQuick").onclick=async()=>{const r=await post("/api/start",{units:selected,quick:true});startErr=r.ok?"":r.error;$("panel").dataset.h="";poll();};
+  if(g("bStart"))g("bStart").onclick=async()=>{const r=await post("/api/start",{units:selected});startErr=r.ok?"":r.error;$("panel").dataset.h="";poll();};
+  if(g("bGo"))g("bGo").onclick=()=>{act("start",{ack:ackWarn});};
+  if(g("bSkip"))g("bSkip").onclick=()=>act("skip");
+  if(g("bAbort"))g("bAbort").onclick=()=>{if(confirm("Завершити серію? Прогрес за вже перевіреними комплектами збережеться."))act("abort");};
+  if(g("bStop"))g("bStop").onclick=()=>{if(confirm("Зупинити поточний комплект? Мотор зупиниться."))act("stop");};
+  if(g("bNext"))g("bNext").onclick=()=>act("next");
+  if(g("bNext2"))g("bNext2").onclick=()=>act("skip");
+  if(g("bRetry"))g("bRetry").onclick=()=>act("retry");
+  if(g("bOpen"))g("bOpen").onclick=()=>post("/api/open_reports");
+  if(g("bNew"))g("bNew").onclick=async()=>{selected=null;startErr="";await post("/api/action",{action:"reset"});$("panel").dataset.h="";poll1();};
+}
+
+async function poll1(){try{const r=await fetch("/api/state");S=await r.json();render();}catch(e){}}
+async function poll(){await poll1();setTimeout(poll,800);}
+
+// налаштування
+const FIELDS=[["vesc_tool","Шлях до VESC Tool (.exe)","t"],["fw","Файл прошивки (.bin)","t"],["mc_xml","XML мотора","t"],["app_xml","XML застосунку","t"],
+ ["out","Папка звітів","t"],["port","COM-порт","p"],["hw_name","Назва плати","t"],["fw_version","Версія прошивки","t"],
+ ["fw_mode","Режим прошивки","s:force=завжди шити (бутлоадер + прошивка)|auto=лише якщо версія не збіглася|skip=не шити"],["flash_bootloader","Шити бутлоадер перед прошивкою","c"],
+ ["max_power_loss","Втрати при детекті R/L, Вт","n"],["hall_current","Струм детекту Холлів, А","n"],["test_mode","Режим тесту","s:rpm=за швидкістю|duty=за шпаруватістю"],
+ ["test_erpm","Швидкості тесту, ерпм","t"],["hold","Час на ступінь, с","n"],["test_max_current","Межа струму на тесті, А","n"],
+ ["fet_temp_max","Межа температури ключів, °C","n"],["vin_min","Напруга мін, В","n"],["vin_max","Напруга макс, В","n"]];
+async function openSettings(){
+  let ports=[]; try{ports=await (await fetch("/api/ports")).json();}catch(e){}
+  $("frm").innerHTML=FIELDS.map(([k,l,t])=>{
+    const v=S.cfg[k]; let inp;
+    if(t==="p"){ const cur=S.cfg.port||""; const list=ports.slice(); if(cur&&!list.some(x=>x.device===cur))list.push({device:cur,desc:"(не знайдено зараз)",vesc:false});
+      inp=`<select data-k="port"><option value="">Авто (знайти VESC по USB)</option>`+list.map(x=>`<option value="${esc(x.device)}" ${x.device===cur?"selected":""}>${esc(x.device)} — ${esc(x.desc)}${x.vesc?" ★ VESC":""}</option>`).join("")+`</select><div class="muted small">Авто працює, поки до ПК підключено один ESC. Список оновлюється при відкритті налаштувань.</div>`; }
+    else if(t==="c") inp=`<input type="checkbox" data-k="${k}" ${v?"checked":""}>`;
+    else if(t[0]==="s") inp=`<select data-k="${k}">`+t.slice(2).split("|").map(o=>{const[a,b]=o.split("=");return `<option value="${a}" ${a===v?"selected":""}>${b}</option>`}).join("")+`</select>`;
+    else inp=`<input type="${t==="n"?"number":"text"}" step="any" data-k="${k}" value="${esc(v)}">`;
+    return `<label>${l}</label><div>${inp}</div>`;}).join("");
+  $("serr").textContent=""; $("modal").classList.add("on");
+}
+$("btnSet").onclick=()=>{ if(!S)return; if(!["idle","finished"].includes(S.phase)){alert("Налаштування можна змінювати лише поза серією");return;} openSettings(); };
+$("sCancel").onclick=()=>$("modal").classList.remove("on");
+$("sSave").onclick=async()=>{
+  const body={}; document.querySelectorAll("#frm [data-k]").forEach(e=>{body[e.dataset.k]=e.type==="checkbox"?e.checked:e.value;});
+  const r=await post("/api/config",body); if(r.ok){$("modal").classList.remove("on");} else {$("serr").textContent=r.error||"Помилка";}
+};
+poll();
+</script>
+</body>
+</html>

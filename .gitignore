@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+reports/
+station_config.json
+station_units.json
+vesc_tool*.exe
+*.bin
+*.rcc
