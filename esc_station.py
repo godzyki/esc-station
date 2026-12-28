@@ -23,6 +23,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import esc_commission as ec
+import updater
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
@@ -48,7 +49,7 @@ QUICK_PLAN = ["Ідентифікація", "Параметри мотора", "
 DEFAULT_CONFIG = {
     "vesc_tool": next((n for n in ("vesc_tool_7.00.exe", "vesc_tool_7.0.exe", "vesc_tool_6.05.exe")
                        if os.path.isfile(os.path.join(BASE, n))), r"c:\vesc_tool_free_windows\vesc_tool_7.00.exe"),
-    "fw": "VESC_default_no_hw_limits.bin",
+    "fw": "firmware/7_0_flipsky_75_no_limits.bin",
     "mc_xml": "motor_general_1kvt_min.xml",
     "app_xml": "app_min.xml",
     "out": "reports",
@@ -75,7 +76,11 @@ def resolve(path):
     path = (path or "").strip()
     if not path:
         return ""
-    return path if os.path.isabs(path) or (len(path) > 1 and path[1] == ":") else os.path.join(BASE, path)
+    if os.path.isabs(path) or (len(path) > 1 and path[1] == ":"):
+        return path
+    ext = os.path.join(BASE, path)          # файл поруч з exe/скриптом має пріоритет (можна підмінити вбудований)
+    emb = os.path.join(RES, path)           # вбудований у exe (прошивка, XML)
+    return ext if os.path.exists(ext) or not os.path.exists(emb) else emb
 
 
 def now_s():
@@ -162,6 +167,8 @@ class Station:
         self.progress = ""
         self.attempt = 0
         self.sel = []
+        self.upd = {"checking": False, "checked": False, "ok": False, "latest": "", "available": False,
+                    "error": "", "notes": "", "applying": False, "message": "", "info": None}
         self.quick = False
         self.summary_csv = ""
         self.run_dir = ""
@@ -234,8 +241,38 @@ class Station:
                 "stage": self.stage, "progress": self.progress, "attempt": self.attempt,
                 "plan": QUICK_PLAN if self.quick else PLAN, "quick": self.quick, "poles": poles, "sel": self.sel, "summary_csv": self.summary_csv, "run_dir": self.run_dir,
                 "log": list(self.log_lines)[-250:],
+                "version": updater.VERSION, "can_update": updater.FROZEN,
+                "update": {k: v for k, v in self.upd.items() if k != "info"},
             }
             return json.dumps(snap, ensure_ascii=False)  # внутри блокировки, чтобы данные не менялись при сериализации
+
+    # ---------- оновлення клієнта ----------
+    def update_check(self):
+        with self.lock:
+            if self.upd["checking"] or self.upd["applying"]:
+                return
+            self.upd.update(checking=True, message="")
+
+        def work():
+            r = updater.check()
+            with self.lock:
+                self.upd.update(checking=False, checked=True, ok=r["ok"], latest=r["latest"], available=r["available"],
+                                error=r["error"], notes=r["notes"], info=r)
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_apply(self):
+        """Повертає (ok, повідомлення). Під час серії не оновлюємо."""
+        with self.lock:
+            if self.phase not in ("idle", "finished"):
+                return False, "Оновлення неможливе під час серії"
+            info = self.upd.get("info")
+            if not info or not self.upd["available"]:
+                return False, "Немає доступного оновлення"
+            self.upd.update(applying=True, message="Завантаження оновлення…")
+        ok, msg = updater.download_and_swap(info)
+        with self.lock:
+            self.upd.update(applying=False, message=msg)
+        return ok, msg
 
     # ---------- действия оператора ----------
     def post_action(self, name, data=None):
@@ -578,6 +615,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
         elif self.path == "/api/action":
             self._send(200, json.dumps({"ok": st.post_action(data.get("action", ""), data)}))
+        elif self.path == "/api/update_check":
+            st.update_check()
+            self._send(200, json.dumps({"ok": True}))
+        elif self.path == "/api/update_apply":
+            ok, msg = st.update_apply()
+            self._send(200, json.dumps({"ok": ok, "message": msg}, ensure_ascii=False))
+            if ok:
+                threading.Timer(0.8, restart_after_update).start()
         elif self.path == "/api/open_reports":
             st.open_reports()
             self._send(200, json.dumps({"ok": True}))
@@ -585,8 +630,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "{}")
 
 
+SERVER = None
+
+
+def restart_after_update():
+    """Новий exe вже на місці: закриваємо сервер (звільняємо порт), запускаємо нову копію й виходимо."""
+    try:
+        if SERVER is not None:
+            SERVER.shutdown()
+            SERVER.server_close()
+    except Exception:
+        pass
+    updater.relaunch(["--no-browser"])
+    os._exit(0)
+
+
 def main():
-    global STATION
+    global STATION, SERVER
     ap = argparse.ArgumentParser(description="Станція прошивки та тесту ESC (4 комплекти)")
     ap.add_argument("--demo", action="store_true", help="демо без заліза")
     ap.add_argument("--http-port", type=int, default=8765)
@@ -611,8 +671,11 @@ def main():
               f"Закрийте її вікно cmd або виконайте:  taskkill /F /IM python.exe\n"
               f"Або запустіть на іншому порту:  python esc_station.py --http-port {a.http_port + 1}")
         sys.exit(1)
+    SERVER = srv
+    updater.cleanup_old()
     url = f"http://127.0.0.1:{a.http_port}/"
-    print(f"Станцію запущено: {url}  (закрити: Ctrl+C){'  [ДЕМО]' if a.demo else ''}")
+    threading.Timer(1.5, STATION.update_check).start()  # перевірка оновлень при кожному запуску (у фоні, без блокування)
+    print(f"Станцію запущено: {url}  (версія {updater.VERSION}; закрити: Ctrl+C){'  [ДЕМО]' if a.demo else ''}")
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

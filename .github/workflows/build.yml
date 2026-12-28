@@ -1,0 +1,68 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # потрібно для створення релізу
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Залежності
+        run: pip install pyinstaller -r requirements.txt
+
+      - name: Версія
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Збірка esc_station.exe
+        run: python build.py ${{ steps.ver.outputs.version }}
+
+      - name: Перевірка exe (демо-запуск)
+        shell: bash
+        run: |
+          ./dist/esc_station.exe --demo --no-browser --http-port 8799 &
+          sleep 8
+          curl -sf http://127.0.0.1:8799/api/state | python -c "import sys,json; s=json.load(sys.stdin); print('version', s['version']); assert s['version']=='${{ steps.ver.outputs.version }}'"
+          taskkill //F //IM esc_station.exe
+
+      - name: Контрольна сума
+        shell: bash
+        run: |
+          cd dist
+          sha256sum esc_station.exe > esc_station.exe.sha256
+          cat esc_station.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esc_station-${{ steps.ver.outputs.version }}
+          path: |
+            dist/esc_station.exe
+            dist/esc_station.exe.sha256
+
+      - name: Реліз (лише для тегів v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/esc_station.exe
+            dist/esc_station.exe.sha256
+          generate_release_notes: true

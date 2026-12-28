@@ -3,9 +3,9 @@ __pycache__/
 build/
 dist/
 *.spec
+_version.py
 reports/
 station_config.json
 station_units.json
 vesc_tool*.exe
-*.bin
 *.rcc

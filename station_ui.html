@@ -83,6 +83,7 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
   <div><h1>Станція прошивки та тесту ESC</h1><div class="sub" id="hsub"></div></div>
   <span id="demo" class="demo" style="display:none">ДЕМО</span>
   <span class="sp"></span>
+  <button id="btnUpd" class="primary" style="display:none"></button>
   <button id="btnSet">Налаштування</button>
 </header>
 <main>
@@ -95,6 +96,8 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
   <h2>Налаштування</h2>
   <div class="small muted">Шляхи без диска рахуються від папки програми. Змінювати можна лише поза серією.</div>
   <div class="frm" id="frm" style="margin-top:12px"></div>
+  <h3 style="margin:16px 0 6px">Оновлення</h3>
+  <div id="updbox" class="small"></div>
   <div class="err" id="serr"></div>
   <div class="btns"><button class="primary" id="sSave">Зберегти</button><button id="sCancel">Закрити</button></div>
 </div></div>
@@ -230,9 +233,48 @@ function panelFinished(){
   <div class="small muted" style="margin-top:8px">${esc(S.run_dir)}</div>`;
 }
 
+function updText(){
+  const u=S.update||{};
+  if(u.applying) return u.message||"Завантаження оновлення…";
+  if(u.checking) return "Перевірка оновлень…";
+  if(!u.checked) return "Ще не перевірялось";
+  if(!u.ok) return "Не вдалося перевірити: "+(u.error||"невідома помилка");
+  if(u.available) return "Доступна нова версія "+u.latest;
+  return "Встановлена остання версія";
+}
+function renderUpd(){
+  const u=S.update||{}, av=u.available&&!u.applying;
+  const b=$("btnUpd");
+  b.style.display=av?"":"none"; if(av) b.textContent="Оновити до "+u.latest;
+  b.disabled=!["idle","finished"].includes(S.phase);
+  const box=$("updbox");
+  if(box && $("modal").classList.contains("on")){
+    const act=av?` <button id="uApply" ${S.can_update?"":"disabled"}>Оновити до ${esc(u.latest)}</button>`:"";
+    const note=av&&!S.can_update?`<div class="muted">Самооновлення працює лише в зібраному exe; зі скрипта виконайте git pull.</div>`:"";
+    const nt=av&&u.notes?`<div class="muted" style="white-space:pre-wrap">${esc(u.notes)}</div>`:"";
+    const key=JSON.stringify([updText(),av,S.can_update,S.version]);
+    if(box.dataset.k!==key){
+      box.dataset.k=key;
+      box.innerHTML=`<div>Встановлена версія: <b>${esc(S.version)}</b></div><div>${esc(updText())}</div>${nt}${note}
+      <div class="btns" style="margin-top:8px"><button id="uCheck" ${u.checking||u.applying?"disabled":""}>Перевірити оновлення</button>${act}</div>`;
+      if($("uCheck")) $("uCheck").onclick=()=>post("/api/update_check",{}).then(poll1);
+      if($("uApply")) $("uApply").onclick=applyUpdate;
+    }
+  }
+}
+async function applyUpdate(){
+  if(!confirm("Оновити станцію? Програма перезапуститься.")) return;
+  const r=await post("/api/update_apply",{});
+  if(!r.ok){alert(r.message||"Помилка оновлення");poll1();return;}
+  document.body.innerHTML='<div style="padding:40px;font:18px system-ui">Станція оновлена та перезапускається…</div>';
+  const t=async()=>{try{const x=await fetch("/api/state");if(x.ok){location.reload();return;}}catch(e){} setTimeout(t,1500);};
+  setTimeout(t,3000);
+}
+$("btnUpd").onclick=applyUpdate;
 function render(){
   $("demo").style.display=S.demo?"":"none";
-  $("hsub").textContent=`${S.cfg.hw_name} · fw ${S.cfg.fw_version}`;
+  $("hsub").textContent=`${S.cfg.hw_name} · fw ${S.cfg.fw_version} · станція ${S.version}`;
+  renderUpd();
   renderUnits();
   const ph=S.phase;
   const html=ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
@@ -282,6 +324,7 @@ async function openSettings(){
     else inp=`<input type="${t==="n"?"number":"text"}" step="any" data-k="${k}" value="${esc(v)}">`;
     return `<label>${l}</label><div>${inp}</div>`;}).join("");
   $("serr").textContent=""; $("modal").classList.add("on");
+  $("updbox").dataset.k=""; renderUpd();
 }
 $("btnSet").onclick=()=>{ if(!S)return; if(!["idle","finished"].includes(S.phase)){alert("Налаштування можна змінювати лише поза серією");return;} openSettings(); };
 $("sCancel").onclick=()=>$("modal").classList.remove("on");
