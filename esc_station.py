@@ -22,6 +22,12 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+for _st in (sys.stdout, sys.stderr):  # консоль Windows може бути не UTF-8; без цього друк укр. тексту падає
+    try:
+        _st.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 import esc_commission as ec
 import updater
 

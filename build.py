@@ -18,5 +18,5 @@ cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile
        "--hidden-import", "serial.tools.list_ports_windows",
        "--collect-all", "heatshrink2",
        "esc_station.py"]
-print("Версія:", version)
+print("Version:", version)
 sys.exit(subprocess.call(cmd))
