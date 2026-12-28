@@ -25,6 +25,12 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+for _st in (sys.stdout, sys.stderr):  # консоль Windows бывает не UTF-8 и не кириллическая: без этого печать украинского текста роняет станцию
+    try:
+        _st.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 import esc_commission as ec
 import esc_load
 import esc_logs
