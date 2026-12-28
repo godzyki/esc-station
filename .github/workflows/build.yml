@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # потрібно для створення релізу
+  contents: write   # створення релізу
 
 env:
   PYTHONUTF8: "1"
@@ -16,6 +16,9 @@ env:
 jobs:
   windows-exe:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
 
@@ -28,31 +31,35 @@ jobs:
 
       - name: Версія
         id: ver
-        shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          V=$(python esc_station.py --version | tr -d '\r')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$V" ]]; then
+            echo "::error::Тег $GITHUB_REF_NAME не збігається з VERSION = $V в esc_station.py"
+            exit 1
           fi
 
       - name: Збірка esc_station.exe
-        run: python build.py ${{ steps.ver.outputs.version }}
+        run: python build.py
 
-      - name: Перевірка exe (демо-запуск)
-        shell: bash
+      - name: Перевірка exe (демо-запуск у порожній папці)
         run: |
-          ./dist/esc_station.exe --demo --no-browser --http-port 8799 &
-          sleep 8
-          curl -sf http://127.0.0.1:8799/api/state | python -c "import sys,json; s=json.load(sys.stdin); print('version', s['version']); assert s['version']=='${{ steps.ver.outputs.version }}'"
+          mkdir smoke && cp dist/esc_station.exe smoke/ && cd smoke
+          ./esc_station.exe --demo --no-browser --http-port 8799 &
+          curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8799/api/state -o state.json
+          for p in load logs wiring.js api/firmwares; do curl -sf "http://127.0.0.1:8799/$p" -o /dev/null; done
+          python - "${{ steps.ver.outputs.version }}" <<'PY'
+          import json, os, sys
+          s = json.load(open("state.json", encoding="utf-8"))
+          assert s["version"] == sys.argv[1], s["version"]
+          assert (s["fw_target"]["hw"], s["fw_target"]["version"]) == ("75_300_R2", "7.00"), s["fw_target"]
+          assert os.path.isfile(s["cfg"]["mc_xml"]) and os.path.isfile(s["cfg"]["app_xml"])
+          print("ok", s["version"])
+          PY
           taskkill //F //IM esc_station.exe
 
       - name: Контрольна сума
-        shell: bash
-        run: |
-          cd dist
-          sha256sum esc_station.exe > esc_station.exe.sha256
-          cat esc_station.exe.sha256
+        run: cd dist && sha256sum esc_station.exe | tee esc_station.exe.sha256
 
       - uses: actions/upload-artifact@v4
         with:
@@ -63,9 +70,6 @@ jobs:
 
       - name: Реліз (лише для тегів v*)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/esc_station.exe
-            dist/esc_station.exe.sha256
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/esc_station.exe dist/esc_station.exe.sha256 --verify-tag --generate-notes

@@ -1,11 +1,18 @@
 __pycache__/
 *.pyc
-build/
-dist/
+/build/
+/dist/
+/fw/
+/backup*/
+/reports*/
+/Conf/
+/VESC Tool/
 *.spec
-_version.py
-reports/
+*.rcc
+vesc_tool*.exe
 station_config.json
 station_units.json
-vesc_tool*.exe
-*.rcc
+load_config.json
+# прошивки й налаштування мотора беруться лише з Firmware/ і Presets/
+/*.bin
+/*.xml

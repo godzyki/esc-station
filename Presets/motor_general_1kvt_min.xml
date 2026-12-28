@@ -5,14 +5,16 @@
     <comm_mode>0</comm_mode>
     <motor_type>2</motor_type>
     <sensor_mode>0</sensor_mode>
+	<l_min_erpm>-100000</l_min_erpm>
+    <l_max_erpm>100000</l_max_erpm>
     <l_current_max>100</l_current_max>
     <l_current_min>-25</l_current_min>
     <l_in_current_max>200</l_in_current_max>
-    <l_in_current_min>-25</l_in_current_min>
+    <l_in_current_min>-15</l_in_current_min>
     <l_abs_current_max>250</l_abs_current_max>
     <l_slow_abs_current>1</l_slow_abs_current>
     <foc_sensor_mode>2</foc_sensor_mode>
-    <l_battery_cut_start>44.8</l_battery_cut_start>
+    <l_battery_cut_start>44.2</l_battery_cut_start>
     <l_battery_cut_end>41</l_battery_cut_end>
     <m_motor_temp_sens_type>8</m_motor_temp_sens_type>
     <bms.type>0</bms.type>

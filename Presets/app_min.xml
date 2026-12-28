@@ -10,4 +10,5 @@
     <app_ppm_conf.median_filter>1</app_ppm_conf.median_filter>
     <app_ppm_conf.ramp_time_pos>0.7</app_ppm_conf.ramp_time_pos>
     <app_ppm_conf.ramp_time_neg>0.7</app_ppm_conf.ramp_time_neg>
+	<app_ppm_conf.median_filter>1</app_ppm_conf.median_filter>
 </APPConfiguration>

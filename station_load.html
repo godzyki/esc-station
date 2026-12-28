@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Навантажувальний стенд</title>
+<script src="/theme.js"></script>
+<script src="/wiring.js"></script>
+<style>
+:root{
+  --bg:#f4f5f7; --card:#ffffff; --text:#1c2230; --muted:#5f687a; --line:#dde1e8; --hover:#f0f4fd;
+  --accent:#2457d6; --ok:#17803d; --ok-bg:#e4f5ea; --bad:#c62828; --bad-bg:#fdeaea;
+  --warn:#8a5c00; --warn-bg:#fff4d6; --idle-bg:#eceef2; --grid:#e7e9ee; --series:#257de0; --s2:#f47230;
+}
+:root[data-theme=dark]{color-scheme:dark;--bg:#14171d; --card:#1d222b; --text:#e8ebf1; --muted:#9aa3b5; --line:#2f3643; --hover:#242b38;
+    --accent:#6c93ff; --ok:#5ed38a; --ok-bg:#16301f; --bad:#ff7b7b; --bad-bg:#3a1a1a;
+    --warn:#f0c14b; --warn-bg:#3a3012; --idle-bg:#262c37; --grid:#2a303c; --series:#338ced; --s2:#e76624;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14.5px/1.45 "Segoe UI",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:18px;margin:0;font-weight:600} h2{font-size:18px;margin:0 0 8px} h3{font-size:14.5px;margin:18px 0 6px}
+.sp{flex:1} .muted{color:var(--muted)} .small{font-size:12.5px} a{color:var(--accent)}
+button,select,input[type=text]{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+button{cursor:pointer} button:disabled{opacity:.4;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600} button.danger{color:var(--bad);border-color:var(--bad);font-weight:600}
+:root[data-theme=dark] button.primary{color:#0e1320}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+main{padding:16px 20px 40px;max-width:1320px;margin:0 auto;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;min-width:0}
+.top{display:grid;grid-template-columns:minmax(300px,400px) minmax(0,1fr);gap:16px} @media (max-width:900px){.top{grid-template-columns:minmax(0,1fr)}}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.veh{display:flex;align-items:center;gap:6px;font-size:22px;font-weight:600} .veh input{font-size:22px;font-weight:600;width:112px;letter-spacing:3px;padding:5px 10px}
+.places{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.pl{border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:13px} .pl b{font-size:14px;display:block}
+.chip{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600;background:var(--idle-bg);color:var(--muted)}
+.chip.PASS{background:var(--ok-bg);color:var(--ok)} .chip.FAIL{background:var(--bad-bg);color:var(--bad)}
+.ban{padding:11px 14px;border-radius:10px;margin:10px 0;background:var(--idle-bg)} .ban b{display:block}
+.ban.ok{background:var(--ok-bg);color:var(--ok)} .ban.bad{background:var(--bad-bg);color:var(--bad)} .ban.warn{background:var(--warn-bg);color:var(--warn)}
+label.chk{display:flex;gap:9px;align-items:flex-start;margin:7px 0;cursor:pointer} label.chk input{width:17px;height:17px;margin-top:2px;flex:none}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0} .tile{background:var(--idle-bg);border-radius:9px;padding:7px 13px;min-width:104px}
+.tile b{display:block;font-size:21px;font-weight:600;line-height:1.25;font-variant-numeric:tabular-nums}
+.cmp{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+svg{display:block;width:100%;overflow:visible} svg text{fill:var(--muted);font-size:11.5px} svg text.v{fill:var(--text);font-variant-numeric:tabular-nums}
+.lg{display:flex;gap:16px;font-size:12.5px;margin:4px 0 8px;flex-wrap:wrap} .lg i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.tw{overflow:auto;border:1px solid var(--line);border-radius:10px} table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap} th{color:var(--muted);font-weight:600;font-size:12px} tbody tr:last-child td{border-bottom:0}
+.n{text-align:right;font-variant-numeric:tabular-nums} #runs tr[data-id]{cursor:pointer} #runs tr[data-id]:hover td{background:var(--hover)} td.txt{white-space:normal;min-width:220px}
+.boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px}
+.bd{display:grid;grid-template-columns:1fr 1fr;gap:8px;border:1px solid var(--line);border-radius:12px;padding:10px;max-width:360px}
+.mt{border-radius:8px;background:var(--idle-bg);padding:8px 10px;font-size:13px} .mt.mv{outline:2px solid var(--s2)} .mt b{display:block;font-size:12px;color:var(--muted);font-weight:500}
+.frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px 16px} .frm label{font-size:12.5px;color:var(--muted);display:block} .frm input{width:100%;margin-top:3px;padding:6px 10px}
+summary{cursor:pointer;font-weight:600} ol{margin:6px 0;padding-left:20px} li{margin:4px 0}
+#tip{position:fixed;pointer-events:none;background:var(--text);color:var(--bg);padding:5px 9px;border-radius:7px;font-size:12.5px;display:none;z-index:9;max-width:280px}
+pre{font:12px/1.45 Consolas,monospace;white-space:pre-wrap;max-height:170px;overflow:auto;margin:8px 0 0;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><h1>Навантажувальний стенд</h1><span id="demo" class="chip" hidden>ДЕМО: модель замість мотора</span><span class="sp"></span>
+  <a href="/">Прошивка та налаштування</a><a href="/logs">Історія тестів</a></header>
+<main>
+  <div class="top">
+    <section class="card"><h2>Борт</h2>
+      <div class="row"><label class="veh">S<input id="veh" type="text" inputmode="numeric" autocomplete="off" placeholder="0000" aria-label="Номер борту, 4 цифри" list="vl"></label><datalist id="vl"></datalist></div>
+      <div class="places" id="places"></div></section>
+    <section class="card" id="panel" aria-live="off"></section>
+  </div>
+  <section class="card" id="cmp" hidden></section>
+  <section class="card" id="runs" hidden></section>
+  <section class="card"><details id="sd"><summary>Налаштування тесту</summary><div class="frm" id="frm" style="margin-top:12px"></div>
+    <div class="row" style="margin-top:12px"><button id="bSave">Зберегти</button><span id="smsg" class="small"></span></div></details></section>
+  <section class="card"><details><summary>Журнал</summary><pre id="log"></pre></details></section>
+</main>
+<div id="tip" role="tooltip"></div>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=(v,d=0)=>v==null?"—":(+v).toLocaleString("uk",{minimumFractionDigits:d,maximumFractionDigits:d});
+const sg=(v,d=1)=>(v>0?"+":"")+num(v,d);
+const PL=["FL","FR","RL","RR"], NM={FL:"Передній лівий",FR:"Передній правий",RL:"Задній лівий",RR:"Задній правий"}, LEFT={FL:1,RL:1};
+let S=null,B=null,digits="",ack=false,wack=false,wkey="",swap=true,place="",err="",openId=null,metric="rpm_ref",R=null;
+const post=async(u,d)=>{try{return await (await fetch("/api/load/"+u,{method:"POST",body:JSON.stringify(d||{})})).json();}catch(e){return {ok:false,error:"Станція не відповідає"};}};
+const V=()=>digits.length===4?"S"+digits:"";
+
+// ---------- борт ----------
+async function loadBoard(){
+  const v=V(); B=v?await (await fetch("/api/load/board?vehicle="+v)).json().catch(()=>null):null;
+  if(v!==V())return; drawPlaces(); drawCmp(); drawRuns();
+}
+const top1=r=>r.results.filter(x=>x.dir>0).at(-1);
+function drawPlaces(){
+  $("places").innerHTML=PL.map(p=>{const u=B?.units[p],r=u?.run,t=r&&top1(r);
+    return `<div class="pl"><b>${NM[p]}</b><span class="chip ${r?"PASS":""}">${r?"Випробувано":"Немає тесту"}</span>
+      <div class="muted small">${u?.uuid?"ESC …"+esc(u.uuid.slice(-8)):"ESC невідомий"}</div><div class="small">VESC ID ${S?.ids[p]??""}${u?.vesc_id==null?"":u.vesc_id===S?.ids[p]?" ✓":` <span style="color:var(--warn)">(зараз ${u.vesc_id})</span>`}</div>${t?`<div>${num(t.rpm_ref)} об/хв · ${num(t.i_motor,1)} А</div>`:""}</div>`;}).join("");
+}
+
+// ---------- керування ----------
+const CHECK="Мотор з'єднаний муфтою з навантажувальним, огородження закрите. ТЕН повністю у воді й підключений до шини ESC навантаження. USB підключено лише до випробуваного ESC.";
+function idHtml(d,p){
+  if(!p) return ""; const T=S.known?S.target:p, ok=d.vesc_id===S.ids[p], cross=!!LEFT[T]!==!!LEFT[p], b=(q,c)=>`<button data-id="${q}" class="${c}">Записати VESC ID ${S.ids[q]} (${NM[q].toLowerCase()})</button>`;
+  return `<h3>VESC ID</h3>${S.note?`<div class="ban ok">${esc(S.note)}</div>`:""}<div>Зараз на ESC: <b>${d.vesc_id??"не прочитано"}</b>${ok?` — відповідає місцю «${NM[p]}»`:""}</div>
+    ${T!==p?`<div class="ban warn"><b>За підбором цей мотор переходить на місце «${NM[T]}», VESC ID ${S.ids[T]}</b>${cross?`<b>Сторона змінюється.</b> ${swapText(p,T)} Потім запустіть повну прошивку та налаштування як «${NM[T]}». VESC ID запишеться там автоматично.${swapHtml(p,T)}`:"Калібрування не потрібне, достатньо записати новий ID."}</div>`:""}
+    <div class="row" style="margin-top:8px">${T!==p&&!cross?b(T,"primary"):""}${ok?"":b(p,"")}</div>`;
+}
+function panelHtml(){
+  const e=err?`<div class="ban bad">${esc(err)}</div>`:S.message?`<div class="ban bad">${esc(S.message)}</div>`:"";
+  if(S.phase==="running"&&S.wait){
+    const p=S.place,q=LEFT[p]?"FR":"FL",back=S.wait.kind==="back",[f,t]=back?[q,p]:[p,q];
+    return `<h2>${esc(S.vehicle)} · ${NM[p]}: ${back?"поверніть дроти":"переставте дроти"}</h2>${S.wait.message?`<div class="ban bad">${esc(S.wait.message)}</div>`:""}
+      <p>${back?"Мотор лишається на своєму місці, тому дроти мають стояти, як до тесту. Поки станція це не перевірить, PPM на ESC вимкнено.":"Перший етап завершено. Другий покаже, як мотор працюватиме на іншій стороні борту."}</p>
+      <ol><li>Дочекайтеся повної зупинки, вимкніть живлення ESC і від'єднайте USB.</li><li><b>${swapText(f,t)}</b> ${back?"Якщо дроти вже стоять, як на схемі «Має бути», нічого не міняйте. ":""}Датчики Холла не чіпайте.</li><li>Перевірте з'єднання, закрийте огородження, увімкніть живлення й підключіть USB.</li></ol>
+      ${swapHtml(f,t)}
+      <label class="chk"><input type="checkbox" id="wack" ${wack?"checked":""}><span>Дроти підключено як на схемі «Має бути», огородження закрите. Після натискання мотор почне обертатися.</span></label>
+      <div class="row" style="margin-top:12px"><button class="primary" id="bRes" ${wack?"":"disabled"}>${back?"Перевірити й завершити":"Продовжити тест"}</button><button class="danger" id="bEnd">${back?"Завершити без перевірки":"Зупинити тест"}</button></div>`;}
+  if(S.phase==="running") return `<h2>${esc(S.vehicle)} · ${NM[S.place]}</h2><div class="row"><b id="stg"></b><span class="sp"></span><button class="danger" id="bStop">СТОП</button></div>
+    <div class="tiles" id="tiles"></div><div id="live"></div>`;
+  if(S.phase==="writing") return `<h2>Записую VESC ID…</h2><p class="muted">Не відключайте USB і живлення.</p>`;
+  if(S.phase==="checking") return `<h2>Перевіряю підключений ESC…</h2>`;
+  if(S.phase==="ready"){
+    const d=S.device,p=S.known?S.place:place;
+    return `<h2>${esc(S.vehicle)} · ESC …${esc(d.uuid.slice(-8))}</h2><div class="muted">${esc(d.hw)}, прошивка ${d.major}.${String(d.minor).padStart(2,"0")}</div>
+      ${S.known?`<div class="ban ok">За звітами цей ESC стоїть на місці «${NM[p]}».</div>`:`<div class="ban warn">У звітах борту ${esc(S.vehicle)} цього ESC немає. Перевірте номер борту або вкажіть, де він стоїть.</div>
+        <select id="sp" aria-label="Місце на борту"><option value="">Оберіть місце…</option>${PL.map(x=>`<option value="${x}" ${x===place?"selected":""}>${NM[x]}</option>`).join("")}</select>`}
+      ${idHtml(d,p)}
+      ${p?`<h3>Підключення дротів</h3>${wiringHtml(p)}`:""}
+      <h3>Етапи</h3><label class="chk"><input type="radio" name="rv" value="1" ${swap?"checked":""}><span>Обидві сторони: тест, пауза для перестановки двох дротів, другий тест<br><span class="muted small">потрібно, щоб оцінити переставляння між лівою та правою стороною. Наприкінці дроти треба повернути</span></span></label>
+      <label class="chk"><input type="radio" name="rv" value="" ${swap?"":"checked"}><span>Лише своя сторона, без перестановки дротів</span></label>
+      <h3>Готовність</h3><label class="chk"><input type="checkbox" id="ack" ${ack?"checked":""}><span>${CHECK}</span></label>${e}
+      <div class="row" style="margin-top:12px"><button class="primary" id="bGo" ${ack&&p?"":"disabled"}>Почати тест</button><button id="bCan">Скасувати</button></div>`;
+  }
+  const last=S.last&&B?.runs.find(r=>r.id===S.last), miss=B?.missing||[];
+  return `<h2>Тест під навантаженням</h2>${last?`<div class="ban ${last.overall==="PASS"?"ok":"bad"}"><b>${NM[last.place]}: ${last.overall==="PASS"?"пройдено":"помилка"}</b>${esc(last.error)}${last.warnings.map(w=>`<div>${esc(w)}</div>`).join("")}</div>`:""}${e}
+    ${S.other_busy?`<div class="ban warn">Триває серія прошивки, порт зайнятий.</div>`:""}
+    <p>${!V()?"Введіть номер борту.":miss.length?`Залишилось випробувати: ${miss.map(p=>NM[p].toLowerCase()).join(", ")}.`:"Усі чотири мотори випробувано. Щоб перевірити повторюваність, випробуйте будь-який ще раз."}</p>
+    <p class="muted small">Поставте мотор разом із його ESC на стенд, увімкніть живлення, підключіть USB. Місце на борту станція визначить за UUID.</p>
+    <button class="primary" id="bId" ${V()&&!S.other_busy?"":"disabled"}>Перевірити підключений ESC</button>`;
+}
+function draw(){
+  $("demo").hidden=!S.demo; const h=panelHtml(),P=$("panel");
+  if(P.dataset.h!==h){const f=document.activeElement?.id; P.innerHTML=h;P.dataset.h=h; if(f&&P.querySelector("#"+f))$(f).focus();
+    const on=(i,f)=>{if($(i))$(i).onclick=f;};
+    on("bId",async()=>{err="";ack=false;place="";const r=await post("identify",{vehicle:V()});err=r.error||"";poll1();});
+    on("bGo",async()=>{const r=await post("start",{place:S.known?S.place:place,swap,ack});err=r.error||"";poll1();});
+    on("bCan",async()=>{err="";await post("stop");poll1();}); on("bStop",()=>post("stop"));
+    if($("ack"))$("ack").onchange=e=>{ack=e.target.checked;draw();}; if($("sp"))$("sp").onchange=e=>{place=e.target.value;draw();};
+    P.querySelectorAll("[data-id]").forEach(x=>x.onclick=async()=>{err="";const r=await post("vesc_id",{place:x.dataset.id});err=r.error||"";await poll1();});
+    document.getElementsByName("rv").forEach(x=>x.onchange=()=>{swap=!!x.value;draw();});
+    if($("wack"))$("wack").onchange=e=>{wack=e.target.checked;draw();}; on("bRes",async()=>{wack=false;await post("resume");poll1();});
+    on("bEnd",async()=>{if(S.wait?.kind==="back"&&!confirm("PPM на цьому ESC лишиться вимкненим, і його доведеться заново прошити й налаштувати. Завершити?"))return;wack=false;await post("stop");poll1();});}
+  if(S.phase==="running"&&!S.wait){
+    $("stg").textContent=S.stage; const s=S.sample;
+    $("tiles").innerHTML=[["Оберти",s&&num(Math.abs(s.erpm)/(S.poles/2)),"об/хв"],["Струм мотора",s&&num(Math.abs(s.i_motor),1),"А"],["Потужність",s&&num(s.p_in),"Вт"],["Батарея",s&&num(s.vin,1),"В"],["Ключі",s&&num(s.t_fet,1),"°C"],["Енергія",num(S.energy_kj),"кДж"]]
+      .map(([a,b,c])=>`<div class="tile"><span class="muted small">${a}</span><b>${b||"—"}</b><span class="muted small">${c}</span></div>`).join("");
+    if(S.live.length>2)charts($("live"),S.live,S.poles,true);
+  }
+  $("veh").disabled=S.phase!=="idle"; const l=S.log.join("\n"); if($("log").textContent!==l){$("log").textContent=l;$("log").scrollTop=1e6;}
+}
+
+// ---------- графіки телеметрії ----------
+function ticks(lo,hi,k=5){const s=(hi-lo)/k||1,p=10**Math.floor(Math.log10(s)),st=[1,2,2.5,5,10].find(m=>m*p>=s)*p,o=[];for(let v=Math.ceil(lo/st-1e-9)*st;v<=hi+st*1e-6;v+=st)o.push(+v.toFixed(6));return o;}
+function charts(el,tel,poles,live){
+  const M=[["Оберти, об/хв",1,2/poles,0],["Струм мотора, А",2,1,1],["Потужність від батареї, Вт",3,1,0],["Напруга батареї, В",4,1,1]],W=Math.max(300,el.clientWidth),H=live?92:120,L=52,Q=10,T=8,D=18,tm=tel.at(-1)[0]||1,x=t=>L+t/tm*(W-L-Q);
+  el.innerHTML=`<div class="small rd" style="min-height:20px;margin-top:6px"></div>`+M.map(([n,k,f,d])=>{
+    const v=tel.map(p=>p[k]*f);let lo=Math.min(...v),hi=Math.max(...v);if(k<4){lo=Math.min(0,lo);hi=Math.max(0,hi);} const pd=(hi-lo||1)*.07;lo-=pd;hi+=pd;const y=q=>T+(hi-q)/(hi-lo)*(H-T-D);
+    return `<div class="small" style="font-weight:600;margin-top:6px">${n}</div><svg viewBox="0 0 ${W} ${H}" height="${H}" tabindex="${live?-1:0}" role="img" aria-label="${n}">${ticks(lo,hi).map(q=>`<line x1="${L}" x2="${W-Q}" y1="${y(q)}" y2="${y(q)}" stroke="var(--grid)"/><text x="${L-6}" y="${y(q)+4}" text-anchor="end">${num(q,q%1?1:0)}</text>`).join("")}
+      ${ticks(0,tm,6).map(q=>`<text x="${x(q)}" y="${H-3}" text-anchor="middle">${num(q)} с</text>`).join("")}<path fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" d="${v.map((q,i)=>(i?"L":"M")+x(tel[i][0]).toFixed(1)+" "+y(q).toFixed(1)).join("")}"/><line class="c" y1="${T}" y2="${H-D}" stroke="var(--text)" visibility="hidden"/></svg>`;}).join("");
+  if(live)return; let cur=0; const sv=[...el.querySelectorAll("svg")],show=i=>{cur=Math.max(0,Math.min(tel.length-1,i));const p=tel[cur];el.querySelector(".rd").innerHTML=`<b>${num(p[0],1)} с</b> · duty ${num(p[5],2)} · `+M.map(([n,k,f,d])=>`${n.split(",")[0].toLowerCase()} <b>${num(p[k]*f,d)}${n.split(",")[1]}</b>`).join(" · ");
+    sv.forEach(s=>{const c=s.querySelector(".c");c.setAttribute("x1",x(p[0]));c.setAttribute("x2",x(p[0]));c.setAttribute("visibility","visible");});};
+  sv.forEach(s=>{s.onpointermove=e=>{const b=s.getBoundingClientRect(),t=((e.clientX-b.left)/b.width*W-L)/(W-L-Q)*tm;let i=tel.findIndex(p=>p[0]>=t);show(i<0?tel.length-1:i);};s.onkeydown=e=>{const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){show(cur+d*(e.shiftKey?20:1));e.preventDefault();}};});show(0);
+}
+
+// ---------- порівняння і підбір ----------
+const MET={rpm_ref:["Оберти, зведені до однієї напруги","об/хв",0],i_motor:["Струм мотора","А",1],p_in:["Потужність від батареї","Вт",0],eff:["ККД (оцінка)","%",1]};
+const wires=s=>({L:"дроти лівої сторони",R:"дроти правої сторони"})[s]||"—";
+// горизонтальні стовпчики від нуля: rows=[{t,v:[..],tip}], кольори за серіями
+function bars(rows,cols,ext,d=1){
+  const W=360,L=112,Q=52,bh=rows[0].v.length>1?11:15,gap=11,rh=rows[0].v.length*(bh+2)+gap,H=rows.length*rh+4,x=v=>L+(v+ext)/(2*ext)*(W-L-Q);
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" style="max-width:390px"><line x1="${x(0)}" x2="${x(0)}" y1="0" y2="${H}" stroke="var(--muted)"/>${rows.map((r,i)=>`<g data-tip="${esc(r.tip)}"><rect x="0" y="${i*rh}" width="${W}" height="${rh}" fill="transparent"/><text x="${L-46}" y="${i*rh+rh/2+3}" text-anchor="end">${esc(r.t)}</text>${r.v.map((v,j)=>{const a=x(Math.min(0,v)),w=Math.max(1.5,Math.abs(x(v)-x(0))),yy=i*rh+gap/2+j*(bh+2);
+    return `<rect x="${v<0?a:x(0)}" y="${yy}" width="${w}" height="${bh}" rx="3" fill="${cols[j]}"/><text class="v" x="${v<0?a-4:x(0)+w+4}" y="${yy+bh-2}" text-anchor="${v<0?"end":"start"}">${sg(v,d)}</text>`;}).join("")}</g>`).join("")}</svg>`;
+}
+function boardPic(title,as,moved){return `<div><h3>${title}</h3><div class="small muted" style="max-width:360px;text-align:center">↑ перед</div><div class="bd">${PL.map(p=>{const from=PL.find(q=>B.units[q].uuid===as[p]);
+  return `<div class="mt ${moved&&from!==p?"mv":""}"><b>${NM[p]} · ID ${S.ids[p]}</b>…${esc(as[p].slice(-8))}${moved?`<div class="small ${from===p?"muted":""}">${from===p?"залишається":"був: "+NM[from].toLowerCase()}</div>`:""}</div>`;}).join("")}</div></div>`;}
+function drawCmp(){
+  const C=$("cmp"),have=B?PL.filter(p=>B.units[p].run):[]; C.hidden=have.length<2; if(C.hidden)return;
+  const A=B.analysis; let h=`<h2>Порівняння моторів борту ${esc(B.vehicle)}</h2>`;
+  if(!A) h+=`<div class="ban">Рекомендація з'явиться, коли буде випробувано всі чотири мотори. Залишилось: ${B.missing.map(p=>NM[p].toLowerCase()).join(", ")}.</div>`;
+  else if(A.error) h+=`<div class="ban bad">${esc(A.error)}</div>`;
+  else{
+    const worst=s=>Math.max(...s.rows.map(r=>Math.abs(r.side))),as0=Object.fromEntries(PL.map(p=>[p,B.units[p].uuid]));
+    h+=A.moves.length?`<div class="ban warn"><b>Рекомендація: переставити мотори (${A.moves.length}) разом з їхніми ESC</b>Найбільша різниця обертів лівої та правої сторін зменшиться з ${num(worst(A.now),1)} % до ${num(worst(A.best),1)} %.</div>`
+      :`<div class="ban ok"><b>Рекомендація: залишити мотори на своїх місцях</b>Найбільша різниця обертів лівої та правої сторін ${num(worst(A.now),1)} %. ${A.both_ways?"Інші розстановки не дають виграшу, більшого за похибку":"Перестановка в межах однієї сторони не дає виграшу, більшого за похибку"} (${num(A.tol,1)} %).</div>`;
+    if(!A.both_ways) h+=`<div class="ban warn">Не для всіх моторів є тест з обома положеннями дротів, тому перевірено лише перестановки всередині однієї сторони (${A.variants} варіанти з 24). Щоб порівняти всі, повторіть тести в режимі «Обидві сторони».</div>`;
+    h+=`<div class="boards">${boardPic("Зараз",as0,false)}${A.moves.length?boardPic("Рекомендовано",A.assign,true):""}`;
+    if(A.moves.length) h+=`<div><h3>Що зробити</h3><ol>${A.moves.map(m=>`<li>${B.done.includes(m.uuid)?"✓ ":""}ESC …${esc(m.uuid.slice(-8))}: ${NM[m.from].toLowerCase()} → <b>${NM[m.to].toLowerCase()}</b>, VESC ID ${S.ids[m.to]}. ${B.done.includes(m.uuid)?"Готово":m.cross?`Змінюється сторона. ${swapText(m.from,m.to)} Потім пройдіть повне налаштування`:"Підключіть ESC і запишіть новий ID на цій сторінці"}</li>`).join("")}</ol>${A.moves.some(m=>m.cross)?`<p class="small">Під час повного налаштування з новим місцем станція відкалібрує Холли й сама запише VESC ID. Потім випробуйте ці мотори на стенді ще раз.</p>${(x=>x?swapHtml(x.from,x.to):"")(A.moves.find(m=>m.cross&&!B.done.includes(m.uuid)))}`:""}</div>`;
+    h+=`</div>`;
+    const ser=A.moves.length?[A.now,A.best]:[A.now],ex=Math.max(1,...ser.flatMap(s=>s.rows.map(r=>Math.abs(r.side))))*1.05;
+    h+=`<h3>Різниця обертів: ліва сторона мінус права, %</h3>${A.moves.length?`<div class="lg"><span><i style="background:var(--series)"></i>зараз</span><span><i style="background:var(--s2)"></i>рекомендовано</span></div>`:""}<div class="cmp"><div>${bars(A.now.rows.map((r,i)=>({t:r.pct+" % об.",v:ser.map(s=>s.rows[i].side),tip:`Струм, різниця сторін: ${ser.map(s=>sg(s.rows[i].side_i)+" %").join(" → ")}; різниця на осях: ${ser.map(s=>num(s.rows[i].axle,1)+" %").join(" → ")}`})),["var(--series)","var(--s2)"],ex)}</div></div>`;
+    h+=`<p class="small muted">${A.spread!=null?`Повторюваність стенда за повторними прогонами: ${num(A.spread,1)} %.`:"Повторюваність стенда ще не виміряна: випробуйте один із моторів двічі."}</p>`;
+  }
+  const [mn,mu,md]=MET[metric],G=[];
+  ["L","R"].forEach(d=>[...new Set(have.flatMap(p=>B.units[p].run.results.filter(r=>r.side===d&&r.loaded&&r.target).map(r=>r.target)))].sort((a,b)=>a-b).forEach(q=>{const it=have.map(p=>({p,r:B.units[p].run.results.find(r=>r.side===d&&r.target===q&&r.loaded)})).filter(o=>o.r&&o.r[metric]!=null);if(it.length>1)G.push({d,q,it,m:it.reduce((a,o)=>a+o.r[metric],0)/it.length});}));
+  const ex=Math.max(1,...G.flatMap(g=>g.it.map(o=>Math.abs(100*(o.r[metric]/g.m-1)))))*1.05;
+  h+=`<div class="row" style="margin-top:20px"><h3 style="margin:0">Відхилення кожного мотора від середнього, %</h3><select id="met" aria-label="Показник">${Object.entries(MET).map(([k,v])=>`<option value="${k}" ${k===metric?"selected":""}>${v[0]}</option>`).join("")}</select><span class="sp"></span><a href="/api/load/csv?vehicle=${B.vehicle}">Завантажити CSV</a></div>
+    <div class="cmp" style="margin-top:8px">${G.map(g=>`<div><div class="small muted">${wires(g.d)[0].toUpperCase()+wires(g.d).slice(1)}, ${g.it[0].r.pct} % обертів · середнє ${num(g.m,md)} ${mu}</div>${bars(g.it.map(o=>({t:o.p,v:[100*(o.r[metric]/g.m-1)],tip:`${NM[o.p]}: ${num(o.r[metric],md)} ${mu}`})),["var(--series)"],ex)}</div>`).join("")}</div>`;
+  C.innerHTML=h; $("met").onchange=e=>{metric=e.target.value;drawCmp();$("met").focus();};
+}
+
+// ---------- прогони ----------
+function drawRuns(){
+  const C=$("runs"); C.hidden=!B?.runs.length; if(C.hidden)return;
+  C.innerHTML=`<div class="row"><h2 style="margin:0">Прогони</h2><span class="sp"></span><button id="bFold">Відкрити папку</button></div><p class="small muted">Натисніть рядок, щоб побачити ступені та графіки.</p><div class="tw"><table><thead><tr><th>Час</th><th>Місце</th><th>ESC</th><th>Результат</th><th>Етапи</th><th class="n">об/хв *</th><th class="n">Мотор, А</th><th class="n">Батарея, Вт</th><th class="n">Енергія, кДж</th><th>Примітки</th></tr></thead><tbody>
+    ${B.runs.map(r=>{const t=top1(r);return `<tr data-id="${esc(r.id)}" tabindex="0"><td>${esc(r.time.slice(0,16))}</td><td>${NM[r.place]}</td><td>…${esc(r.uuid.slice(-8))}</td><td><span class="chip ${r.overall}">${r.overall==="PASS"?"Пройдено":"Помилка"}</span></td><td>${r.swap?"обидві сторони":"своя сторона"}</td><td class="n">${t?num(t.rpm_ref):"—"}</td><td class="n">${t?num(t.i_motor,1):"—"}</td><td class="n">${t?num(t.p_in):"—"}</td><td class="n">${num(r.energy_kj)}</td><td class="txt small">${esc([r.error,...r.warnings].filter(Boolean).join("; "))}</td></tr>${r.id===openId?`<tr><td colspan="10" id="det"></td></tr>`:""}`;}).join("")}</tbody></table></div><p class="small muted">* верхня ступінь із дротами своєї сторони, зведено до розрахункової напруги ступені</p>`;
+  $("bFold").onclick=()=>post("open");
+  C.querySelectorAll("tr[data-id]").forEach(t=>{const f=()=>{openId=openId===t.dataset.id?null:t.dataset.id;R=null;drawRuns();if(openId)detail();};t.onclick=f;t.onkeydown=e=>{if(e.key==="Enter")f();};});
+  if(openId&&R)drawDet();
+}
+async function detail(){const id=openId,r=await fetch(`/api/load/run?vehicle=${B.vehicle}&id=${encodeURIComponent(id)}`);if(!r.ok||id!==openId)return;R=await r.json();drawDet();}
+function drawDet(){const e=$("det"),r=B.runs.find(x=>x.id===openId);if(!e||!r)return;
+  e.innerHTML=`${r.results.length?`<table><thead><tr><th>Дроти</th><th class="n">Ступінь</th><th class="n">duty</th><th class="n">об/хв</th><th class="n">об/хв зведені</th><th class="n">Мотор, А</th><th class="n">Батарея, А</th><th class="n">Батарея, В</th><th class="n">Потужність, Вт</th><th class="n">Момент ≈, Нм</th><th class="n">ККД ≈, %</th><th>Навантаження</th></tr></thead><tbody>${r.results.map(x=>`<tr><td>${wires(x.side)}</td><td class="n">${x.pct?x.pct+" %":"—"}</td><td class="n">${num(x.duty,2)}</td><td class="n">${num(x.rpm)}</td><td class="n">${num(x.rpm_ref)}</td><td class="n">${num(x.i_motor,1)}</td><td class="n">${num(x.i_in,1)}</td><td class="n">${num(x.vin,1)}</td><td class="n">${num(x.p_in)}</td><td class="n">${num(x.torque,1)}</td><td class="n">${num(x.eff,1)}</td><td>${x.loaded?"є":"немає"}</td></tr>`).join("")}</tbody></table>`:""}<div id="dc"></div>`;
+  if(R.telemetry.length>2)charts($("dc"),R.telemetry,16,false);}
+
+// ---------- налаштування ----------
+const F=[["speeds","Ступені, % від максимальних обертів"],["warmup","Прогрів перед вимірюванням, с"],["step_time","Час ступеня, с"],["measure_time","Вимірювання в кінці ступеня, с"],["ramp","Швидкість зміни duty, за секунду"],["max_current","Аварійна межа струму мотора, А"],["max_erpm","Максимальні оберти (100 %), ерпм"],["min_load_current","Навантаження є, якщо струм мотора не менший, А"],["fet_temp_max","Межа температури ключів, °C"],["vin_min","Батарея мінімум, В"],["vin_max","Батарея максимум, В"],["min_gain","Мінімальний виграш для перестановки, %"]];
+function drawForm(){$("frm").innerHTML=F.map(([k,l])=>`<label>${l}<input type="text" id="c_${k}" value="${esc(S.cfg[k])}"></label>`).join("");}
+$("bSave").onclick=async()=>{const r=await post("config",Object.fromEntries(F.map(([k])=>[k,$("c_"+k).value])));$("smsg").textContent=r.ok?"Збережено":r.error;$("smsg").style.color=r.ok?"var(--ok)":"var(--bad)";if(r.ok){await poll1();drawForm();loadBoard();}};
+
+// ---------- запуск ----------
+$("veh").oninput=e=>{digits=e.target.value.replace(/\D/g,"").slice(0,4);e.target.value=digits;err="";openId=null;if(S)draw();loadBoard();};
+document.onpointermove=e=>{const g=e.target.closest?.("[data-tip]"),t=$("tip");if(!g){t.style.display="none";return;}t.textContent=g.dataset.tip;t.style.display="block";t.style.left=Math.min(innerWidth-290,e.clientX+14)+"px";t.style.top=e.clientY+14+"px";};
+let rt;onresize=()=>{clearTimeout(rt);rt=setTimeout(()=>{if(R&&openId)drawDet();},150);};
+let was="";
+async function poll1(){
+  try{S=await (await fetch("/api/load/state")).json();}catch(e){return;}
+  if(!was){drawForm();if(S.vehicle){digits=S.vehicle.slice(1);$("veh").value=digits;} fetch("/api/load/vehicles").then(r=>r.json()).then(v=>$("vl").innerHTML=v.map(x=>`<option value="${esc(x.slice(1))}">`).join(""));loadBoard();}
+  const wk=S.wait?S.wait.kind+S.wait.message:"";if(wk!==wkey){wkey=wk;wack=false;}
+  if(was==="running"&&S.phase==="idle"){openId=null;ack=false;await loadBoard();} if((was==="writing"||was==="checking")&&S.phase!==was)await loadBoard(); was=S.phase; draw();
+}
+(async function loop(){await poll1();setTimeout(loop,S?.phase==="running"?400:900);})();
+</script>
+</body>
+</html>

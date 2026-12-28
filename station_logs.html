@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Історія тестів ESC</title>
+<script src="/theme.js"></script>
+<style>
+:root{
+  --bg:#f4f5f7; --card:#ffffff; --text:#1c2230; --muted:#5f687a; --line:#dde1e8; --hover:#f0f4fd;
+  --accent:#2457d6; --ok:#17803d; --ok-bg:#e4f5ea; --bad:#c62828; --bad-bg:#fdeaea;
+  --warn:#8a5c00; --warn-bg:#fff4d6; --idle-bg:#eceef2; --grid:#e7e9ee; --series:#257de0;
+}
+:root[data-theme=dark]{color-scheme:dark;--bg:#14171d; --card:#1d222b; --text:#e8ebf1; --muted:#9aa3b5; --line:#2f3643; --hover:#242b38;
+    --accent:#6c93ff; --ok:#5ed38a; --ok-bg:#16301f; --bad:#ff7b7b; --bad-bg:#3a1a1a;
+    --warn:#f0c14b; --warn-bg:#3a3012; --idle-bg:#262c37; --grid:#2a303c; --series:#338ced;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14.5px/1.45 "Segoe UI",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:18px;margin:0;font-weight:600} h2{font-size:19px;margin:0} h3{font-size:15px;margin:22px 0 8px}
+.sp{flex:1} .muted{color:var(--muted)} .small{font-size:12.5px}
+a{color:var(--accent)}
+button,select,input[type=search]{font:inherit;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+button{cursor:pointer} button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.wrap{padding:14px 20px 30px}
+.filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.filters input[type=search]{width:260px} .filters label{display:flex;gap:6px;align-items:center}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 14px;min-width:110px}
+.tile b{display:block;font-size:22px;font-weight:600;line-height:1.2}
+.tw{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.main{max-height:calc(100vh - 250px);min-height:260px}
+table{border-collapse:separate;border-spacing:0;width:100%;font-size:13.5px}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap;vertical-align:top}
+thead th{position:sticky;top:0;background:var(--card);color:var(--muted);font-weight:600;font-size:12px;z-index:1;vertical-align:bottom}
+thead th button{all:unset;cursor:pointer;white-space:pre-line} thead th button:focus-visible{outline:2px solid var(--accent)}
+th.n,td.n{text-align:right;font-variant-numeric:tabular-nums}
+tbody tr:last-child td{border-bottom:0}
+#tb tr{cursor:pointer} #tb tr:hover td{background:var(--hover)}
+#tb tr.day td{background:var(--idle-bg);font-weight:600;font-size:12.5px;color:var(--muted);cursor:default}
+#tb tr.he td{border-bottom:0;padding-bottom:2px} #tb tr.er td{white-space:normal;color:var(--bad);font-size:12.5px;word-break:break-word;padding-top:0}
+td.txt{white-space:normal;word-break:break-word}
+.chip{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600;background:var(--idle-bg);color:var(--muted)}
+.chip.PASS{background:var(--ok-bg);color:var(--ok)} .chip.FAIL,.chip.BROKEN{background:var(--bad-bg);color:var(--bad)}
+.chip.SKIP{background:var(--warn-bg);color:var(--warn)}
+.dev{display:block;font-size:11.5px;font-weight:600;color:var(--warn)}
+.vn{font-size:16px;color:var(--text);margin-right:8px}
+.uid{font-family:Consolas,monospace;font-size:13px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;padding:20px;z-index:5;overflow:auto}
+.modal.on{display:block}
+.dlg{background:var(--card);border-radius:12px;max-width:1180px;margin:0 auto;padding:18px 22px 26px}
+.dh{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.kv{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 0}
+.kv div{background:var(--idle-bg);border-radius:8px;padding:6px 12px} .kv b{display:block;font-size:11.5px;font-weight:500;color:var(--muted)}
+.ch{margin:10px 0 0} .ct{font-size:13px;font-weight:600} .ct span{font-weight:400;color:var(--muted)}
+.ch svg{display:block;width:100%;height:118px;touch-action:pan-y}
+.ch svg text{fill:var(--muted);font-size:11px}
+.read{position:sticky;top:-20px;background:var(--card);padding:8px 0;border-bottom:1px solid var(--line);z-index:2;display:flex;gap:18px;flex-wrap:wrap;min-height:40px}
+.read span{color:var(--muted)} .read b{color:var(--text);font-variant-numeric:tabular-nums}
+.empty{padding:30px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Історія тестів ESC</h1><div class="small muted" id="root"></div></div>
+  <span class="sp"></span>
+  <button id="bCsv">Завантажити таблицю (CSV)</button>
+  <button id="bRef">Оновити</button>
+  <a href="/load">Навантажувальний стенд</a>
+  <a href="/">До станції</a>
+</header>
+<div class="wrap">
+  <div class="filters">
+    <select id="fVeh" aria-label="Борт"><option value="">Усі борти</option></select>
+    <select id="fDays" aria-label="Період"><option value="">За весь час</option><option value="1">Сьогодні</option><option value="7">Останні 7 днів</option><option value="30">Останні 30 днів</option></select>
+    <select id="fRes" aria-label="Результат"><option value="">Усі результати</option><option value="PASS">Пройдено</option><option value="FAIL">Помилка</option></select>
+    <select id="fUnit" aria-label="Комплект"><option value="">Усі комплекти</option></select>
+    <select id="fFw" aria-label="Прошивка"><option value="">Усі прошивки</option></select>
+    <input type="search" id="fQ" placeholder="S0123, UUID, плата, текст помилки…" aria-label="Пошук">
+    <label><input type="checkbox" id="fLast"> лише останній прогін кожного ESC</label>
+    <label><input type="checkbox" id="fGrp" checked> групувати за бортом</label>
+    <button id="bClr">Скинути фільтри</button>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="tw main"><table><thead><tr id="th"></tr></thead><tbody id="tb"></tbody></table><div class="empty" id="empty" hidden></div></div>
+  <p class="small muted">Натисніть рядок, щоб побачити кроки, графіки та файли прогону. Натисніть номер борту або UUID, щоб побачити лише його прогони.
+  ▲▼ — значення відрізняється від медіани успішних прогонів більш ніж на 20 % (струми порівнюються лише в межах однієї версії прошивки). Це підказка, а не помилка.</p>
+</div>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Подробиці прогону"><div class="dlg" id="dlg" tabindex="-1"></div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const RES={PASS:"Пройдено",FAIL:"Помилка",BROKEN:"Не читається",SKIP:"Пропущено"};
+const num=(v,d)=>v==null?"":Number(v).toFixed(d).replace(".",",");
+let ALL=[],VIEW=[],sort={k:"time",d:-1},MED={},opener=null;
+
+const COLS=[
+  {k:"vehicle",t:"Борт",h:r=>r.vehicle?`<a href="#" data-v="${esc(r.vehicle)}"><b>${esc(r.vehicle)}</b></a>`:'<span class="muted">—</span>',c:r=>r.vehicle},
+  {k:"time",t:"Час",h:r=>esc(r.time.slice(11,16)),c:r=>r.time},
+  {k:"unit_name",t:"Комплект",h:r=>(esc(r.unit_name)||'<span class="muted">—</span>')+(r.mode==="quick"?' <span class="chip">швидкий</span>':""),c:r=>r.unit_name},
+  {k:"vesc_id",t:"VESC\nID",n:1,h:r=>r.vesc_id==null?"":r.vesc_id+(r.vesc_need&&r.vesc_id!==r.vesc_need?`<span class="dev">потрібен ${r.vesc_need}</span>`:""),c:r=>r.vesc_id??""},
+  {k:"overall",t:"Результат",h:r=>`<span class="chip ${esc(r.overall)}">${RES[r.overall]||esc(r.overall)}</span>`,c:r=>RES[r.overall]||r.overall},
+  {k:"uuid",t:"ESC (UUID)",h:r=>r.uuid?`<a href="#" class="uid" data-u="${esc(r.uuid)}" title="${esc(r.uuid)}">…${esc(r.uuid.slice(-8))}</a>`:"",c:r=>r.uuid},
+  {k:"fw",t:"Прошивка",h:r=>{const a=r.flashed&&r.fw_before?esc(r.fw_before)+" → ":"";return a+`<b>${esc(r.fw)}</b>`+(r.hw?`<div class="small muted">${esc(r.hw)}</div>`:"")},c:r=>r.fw},
+  {k:"r",t:"R,\nмОм",n:1,d:1,m:1}, {k:"l",t:"L,\nмкГн",n:1,d:1,m:1}, {k:"flux",t:"Flux,\nмВб",n:1,d:2,m:1},
+  {k:"hall_max",t:"Холли,\nпроміжки °",n:1,h:r=>r.hall_min==null?"":`${r.hall_min}–${r.hall_max}`,c:r=>r.hall_min==null?"":`${r.hall_min}-${r.hall_max}`},
+  {k:"rpm",t:"Макс.\nоб/хв",n:1,d:0}, {k:"speed_err",t:"Похибка\nшвидк., %",n:1,d:1},
+  {k:"im_max",t:"I мотора\nмакс, А",n:1,d:1,m:"fw"}, {k:"im_avg",t:"I мотора\nсер, А",n:1,d:1,m:"fw"}, {k:"ib_avg",t:"I батареї\nсер, А",n:1,d:1,m:"fw"},
+  {k:"t_fet",t:"T ключів\nмакс, °C",n:1,d:1}, {k:"vin_min",t:"Vin\nмін, В",n:1,d:1},
+  {k:"secs",t:"Трива-\nлість",n:1,h:r=>r.secs==null?"":`${Math.floor(r.secs/60)}:${String(r.secs%60).padStart(2,"0")}`,c:r=>r.secs??""},
+  {k:"error",t:"Помилка",c:r=>errText(r),csv:1}, // на екрані - окремим рядком під прогоном
+];
+const errText=r=>(r.faults?.length?`fault ${r.faults.join(", ")}; `:"")+(r.error||"");
+const SHOWN=COLS.filter(c=>!c.csv);
+
+function median(a){a=a.filter(x=>x!=null).sort((x,y)=>x-y);return a.length<4?null:(a[(a.length-1)>>1]+a[a.length>>1])/2}
+const mkey=(c,r)=>c.m==="fw"?c.k+"|"+r.fw:c.k;
+function medians(){
+  const g={}; ALL.filter(r=>r.overall==="PASS").forEach(r=>COLS.filter(c=>c.m).forEach(c=>(g[mkey(c,r)]??=[]).push(r[c.k])));
+  MED=Object.fromEntries(Object.entries(g).map(([k,v])=>[k,median(v)]));
+}
+function cell(c,r){
+  if(c.h) return c.h(r);
+  let s=num(r[c.k],c.d); const m=c.m&&r[c.k]!=null&&MED[mkey(c,r)];
+  if(m){const p=Math.round((r[c.k]/m-1)*100); if(Math.abs(p)>20) s+=`<span class="dev" title="Медіана: ${num(m,c.d)}">${p>0?"▲ +":"▼ −"}${Math.abs(p)} %</span>`;}
+  return s;
+}
+
+function apply(){
+  const q=$("fQ").value.trim().toLowerCase(), days=+$("fDays").value;
+  const from=days?new Date(new Date().setHours(0,0,0,0)-(days-1)*864e5):null;
+  let v=ALL;
+  if($("fLast").checked){const seen=new Set();v=v.filter(r=>r.uuid&&!seen.has(r.uuid)&&seen.add(r.uuid));}
+  v=v.filter(r=>(!from||new Date(r.time.replace(" ","T"))>=from)&&(!$("fRes").value||($("fRes").value==="PASS")===(r.overall==="PASS"))
+    &&(!$("fVeh").value||(r.vehicle||"-")===$("fVeh").value)&&(!$("fUnit").value||r.unit===$("fUnit").value)&&(!$("fFw").value||r.fw===$("fFw").value)
+    &&(!q||[r.vehicle,r.uuid,r.hw,r.error,r.unit_name,r.series,r.time].join(" ").toLowerCase().includes(q)));
+  const {k,d}=sort;
+  VIEW=[...v].sort((a,b)=>{const x=a[k],y=b[k],ex=x==null||x==="",ey=y==null||y==="";if(ex||ey)return ex-ey;return (x<y?-1:x>y?1:0)*d;});
+  if($("fGrp").checked){ // борти - за останнім прогоном (або за номером), без номера - в кінці
+    const last={}; VIEW.forEach(r=>{if(!(last[r.vehicle]>r.time))last[r.vehicle]=r.time;});
+    const ord=Object.keys(last).sort((a,b)=>!a-!b||(k==="vehicle"?(a<b?-1:1)*d:(last[a]<last[b]?1:-1)));
+    VIEW=ord.flatMap(v=>VIEW.filter(r=>r.vehicle===v));
+  }
+  draw();
+}
+// стан борту: останній прогін кожного з чотирьох комплектів (за всією історією, незалежно від фільтрів)
+function groupHead(v){
+  if(!v) return "Без номера борту (звіти, зроблені до версії 1.06)";
+  const st=["FL","FR","RL","RR"].map(u=>{const r=ALL.find(x=>x.vehicle===v&&x.unit===u);
+    return `<span class="chip ${r?esc(r.overall):""}" title="${r?esc(r.unit_name+", "+r.time):"немає прогонів"}">${u} ${r?(r.overall==="PASS"?"✓":"✕"):"—"}</span>`;}).join(" ");
+  return `<span class="vn">${esc(v)}</span> ${st}`;
+}
+function draw(){
+  const pass=VIEW.filter(r=>r.overall==="PASS").length, ids=new Set(VIEW.map(r=>r.uuid).filter(Boolean)).size;
+  $("tiles").innerHTML=[["Прогонів",VIEW.length],["Пройдено",pass],["З помилкою",VIEW.length-pass],["Різних ESC",ids],["Бортів",new Set(VIEW.map(r=>r.vehicle).filter(Boolean)).size]].map(([a,b])=>`<div class="tile"><span class="small muted">${a}</span><b>${b}</b></div>`).join("");
+  $("th").innerHTML=SHOWN.map(c=>{const on=sort.k===c.k;return `<th class="${c.n?"n":""}" aria-sort="${on?(sort.d>0?"ascending":"descending"):"none"}"><button data-s="${c.k}">${esc(c.t)}${on?(sort.d>0?" ↑":" ↓"):""}</button></th>`}).join("");
+  let day="", veh=null; const grp=$("fGrp").checked;
+  const full=r=>grp||sort.k!=="time";
+  $("tb").innerHTML=VIEW.map((r,i)=>{
+    let head=""; const dd=r.time.slice(0,10);
+    if(grp&&r.vehicle!==veh){veh=r.vehicle;head=`<tr class="day"><td colspan="${SHOWN.length}">${groupHead(veh)}</td></tr>`;}
+    if(!grp&&sort.k==="time"&&dd!==day){day=dd;head=`<tr class="day"><td colspan="${SHOWN.length}">${dd.split("-").reverse().join(".")}</td></tr>`;}
+    return head+`<tr data-i="${i}" tabindex="0" class="${errText(r)?"he":""}">`+SHOWN.map(c=>`<td class="${c.n?"n":""} ${c.cls||""}">${c.k==="time"&&full(r)?esc(dd.split("-").reverse().join("."))+" ":""}${cell(c,r)}</td>`).join("")+"</tr>"+(errText(r)?`<tr data-i="${i}" class="er"><td colspan="${SHOWN.length}">${esc(errText(r).slice(0,400))}</td></tr>`:"");
+  }).join("");
+  $("empty").hidden=VIEW.length>0;
+  $("empty").textContent=ALL.length?"За цими фільтрами нічого не знайдено.":"Звітів ще немає. Вони з'являться після першого прогону.";
+}
+async function load(){
+  $("tb").style.opacity=.5;
+  try{
+    const d=await (await fetch("/api/logs")).json(); ALL=d.runs; $("root").textContent=d.root;
+    const keep=(id,opts)=>{const v=$(id).value,first=$(id).options[0].outerHTML;$(id).innerHTML=first+opts.map(([a,b])=>`<option value="${esc(a)}">${esc(b)}</option>`).join("");$(id).value=v;if($(id).selectedIndex<0)$(id).value="";};
+    const vs=[...new Set(ALL.map(r=>r.vehicle))].sort(); keep("fVeh",vs.filter(Boolean).map(v=>[v,v]).concat(vs.includes("")?[["-","Без номера"]]:[]));
+    keep("fUnit",[...new Map(ALL.filter(r=>r.unit).map(r=>[r.unit,r.unit_name]))].sort());
+    keep("fFw",[...new Set(ALL.map(r=>r.fw).filter(Boolean))].sort().reverse().map(x=>[x,x]));
+    medians(); apply();
+  }catch(e){$("empty").hidden=false;$("empty").textContent="Не вдалося отримати дані: станція не відповідає.";}
+  $("tb").style.opacity=1;
+}
+
+// ---------- подробиці ----------
+async function openRun(id){
+  const r=await fetch("/api/log?id="+encodeURIComponent(id)); if(!r.ok)return;
+  const D=await r.json(), R=D.row, i=VIEW.findIndex(x=>x.id===id);
+  const T=D.test_steps;
+  const kv=(a,b)=>b?`<div><b>${a}</b>${b}</div>`:"";
+  $("dlg").innerHTML=`<div class="dh"><h2>${R.vehicle?esc(R.vehicle)+" · ":""}${esc(R.unit_name||"Прогін")} · ${esc(R.time.slice(0,10).split("-").reverse().join("."))} ${esc(R.time.slice(11))}</h2>
+    <span class="chip ${esc(R.overall)}">${RES[R.overall]||""}</span><span class="sp"></span>
+    <button id="dPrev" ${i<=0?"disabled":""}>↑ Вище в таблиці</button><button id="dNext" ${i<0||i>=VIEW.length-1?"disabled":""}>↓ Нижче</button>
+    <button id="dFold">Відкрити папку</button><button id="dClose">Закрити</button></div>
+  <div class="kv">${kv("UUID",`<span class="uid">${esc(R.uuid)}</span>`)}${kv("VESC ID",R.vesc_id)}${kv("Плата",esc((R.flashed&&R.hw_before&&R.hw_before!==R.hw?R.hw_before+" → ":"")+R.hw))}${kv("Прошивка",esc((R.flashed&&R.fw_before?R.fw_before+" → ":"")+R.fw))}
+    ${kv("R / L / flux",R.r?`${num(R.r,1)} мОм / ${num(R.l,1)} мкГн / ${num(R.flux,3)} мВб`:"")}${kv("Холли, проміжки",D.hall_gaps?esc(D.hall_gaps.join("°, "))+"°":"")}${kv("Таблиця Холла",D.hall_table?esc(D.hall_table.join(", ")):"")}</div>
+  <h3>Кроки</h3><div class="tw"><table><thead><tr><th>Крок</th><th>Результат</th><th>Подробиці</th></tr></thead><tbody>
+    ${D.steps.map(s=>`<tr><td>${esc(s.step)}</td><td><span class="chip ${esc(s.status)}">${RES[s.status]||esc(s.status)}</span></td><td class="txt">${esc(s.detail)}</td></tr>`).join("")}</tbody></table></div>
+  ${T.length?`<h3>Ступені тесту</h3><div class="tw"><table><thead><tr><th>Ціль</th><th class="n">ерпм</th><th class="n">об/хв</th><th class="n">I мотора макс, А</th><th class="n">I мотора сер, А</th><th class="n">I батареї макс, А</th><th class="n">I батареї сер, А</th></tr></thead><tbody>
+    ${T.map(t=>`<tr><td>${esc(t.target)}</td><td class="n">${t.erpm}</td><td class="n">${t.rpm}</td>${["i_motor_max","i_motor_avg","i_in_max","i_in_avg"].map(k=>`<td class="n">${num(t[k],1)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:""}
+  ${D.telemetry.length>1?`<h3>Телеметрія тесту</h3><div class="small muted">Час — сумарний за ступенями, паузи на гальмування між ними не записуються. Наведіть курсор або стрілками ← → перегляньте значення.</div>
+    <div class="read" id="read" aria-live="off"></div><div id="charts"></div>`:""}
+  <h3>Файли прогону</h3><div class="tw"><table><thead><tr><th>Час</th><th>Файл</th><th class="n">Розмір</th><th>Вміст (логи VESC Tool)</th></tr></thead><tbody>
+    ${D.files.map(f=>`<tr><td>${esc(f.time)}</td><td><a target="_blank" href="/api/logfile?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td class="n">${f.size<1024?f.size+" Б":num(f.size/1024,1)+" КБ"}</td><td class="txt small">${esc(f.text||"")}</td></tr>`).join("")}</tbody></table></div>`;
+  $("modal").classList.add("on"); $("modal").scrollTop=0; document.body.style.overflow="hidden"; $("dlg").focus();
+  $("dClose").onclick=closeRun; $("dFold").onclick=()=>fetch("/api/log_open",{method:"POST",body:JSON.stringify({id})});
+  $("dPrev").onclick=()=>openRun(VIEW[i-1].id); $("dNext").onclick=()=>openRun(VIEW[i+1].id);
+  redraw=D.telemetry.length>1?()=>charts(D):null; redraw?.();
+}
+let redraw=null,rt; onresize=()=>{clearTimeout(rt);rt=setTimeout(()=>{if($("modal").classList.contains("on"))redraw?.();},150);}; // графіки малюються під реальну ширину
+function closeRun(){$("modal").classList.remove("on");document.body.style.overflow="";opener?.focus?.();}
+
+function ticks(lo,hi){const s=(hi-lo)/3||1,p=10**Math.floor(Math.log10(s)),st=[1,2,2.5,5,10].find(m=>m*p>=s)*p,o=[];for(let v=Math.ceil(lo/st-1e-9)*st;v<=hi+st*1e-6;v+=st)o.push(+v.toFixed(6));return o;}
+function charts(D){
+  const M=[["erpm","Швидкість","ерпм",0],["i_motor","Струм мотора","А",1],["i_in","Струм батареї","А",1],["vin","Напруга батареї","В",1],["t_fet","Температура ключів","°C",1]]
+    .map(m=>[...m,D.keys.indexOf(m[0])]).filter(m=>D.telemetry.some(p=>p[m[4]]!=null));
+  const W=Math.max(320,$("charts").clientWidth),H=118,L=58,Rr=12,Tp=16,B=18,tel=D.telemetry,tmax=tel.at(-1)[0]||1;
+  const x=t=>L+t/tmax*(W-L-Rr);
+  $("charts").innerHTML=M.map(([k,name,unit,d,ix],n)=>{
+    const vs=tel.map(p=>p[ix]).filter(v=>v!=null); let lo=Math.min(...vs),hi=Math.max(...vs);
+    if(k==="i_in"||k==="i_motor"){lo=Math.min(lo,0);hi=Math.max(hi,0);}
+    const pad=(hi-lo||1)*.08; lo-=pad;hi+=pad; const y=v=>Tp+(hi-v)/(hi-lo)*(H-Tp-B);
+    const grid=ticks(lo,hi).map(v=>`<line x1="${L}" x2="${W-Rr}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${v.toLocaleString("uk")}</text>`).join("");
+    const seg=D.segments.map((s,j)=>{const e=D.segments[j+1]?.from??tmax;
+      return (j?`<line x1="${x(s.from)}" x2="${x(s.from)}" y1="${Tp}" y2="${H-B}" stroke="var(--line)"/>`:"")
+        +(n===0?`<text x="${(x(s.from)+x(e))/2}" y="11" text-anchor="middle">${esc(s.target!=null?(s.target>0?"+":"")+s.target:s.tag)}</text>`:"")
+        +(k==="erpm"&&s.target!=null?`<line x1="${x(s.from)}" x2="${x(e)}" y1="${y(s.target)}" y2="${y(s.target)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 4"/>`:"");}).join("");
+    let path="",pen=false; tel.forEach(p=>{const v=p[ix];if(v==null){pen=false;return;}path+=`${pen?"L":"M"}${x(p[0]).toFixed(1)} ${y(v).toFixed(1)}`;pen=true;});
+    const xt=ticks(0,tmax).map(v=>`<text x="${x(v)}" y="${H-4}" text-anchor="middle">${num(v,v%1?1:0)} с</text>`).join("");
+    return `<div class="ch"><div class="ct">${name}, ${unit}${k==="erpm"?' <span>— пунктир: задана швидкість</span>':""}</div>
+      <svg viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="${name}: від ${num(Math.min(...vs),d)} до ${num(Math.max(...vs),d)} ${unit}" data-lo="${lo}" data-hi="${hi}" data-ix="${ix}">
+      ${grid}${seg}<path d="${path}" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${xt}
+      <g class="cur" visibility="hidden"><line y1="${Tp}" y2="${H-B}" stroke="var(--text)"/><circle r="4" fill="var(--series)" stroke="var(--card)" stroke-width="2"/></g></svg></div>`;}).join("");
+  const svgs=[...document.querySelectorAll("#charts svg")]; let cur=0;
+  const show=i=>{cur=Math.max(0,Math.min(tel.length-1,i)); const p=tel[cur], s=D.segments.filter(s=>s.from<=p[0]+1e-6).at(-1);
+    $("read").innerHTML=`<div><span>Час </span><b>${num(p[0],2)} с</b></div><div><span>Ступінь </span><b>${esc(s?.target!=null?(s.target>0?"+":"")+s.target+" ерпм":s?.tag)}</b></div>`+M.map(([k,name,unit,d,ix])=>`<div><b>${num(p[ix],d)} ${unit}</b> <span>${name.toLowerCase()}</span></div>`).join("");
+    svgs.forEach(g=>{const c=g.querySelector(".cur"),v=p[+g.dataset.ix],lo=+g.dataset.lo,hi=+g.dataset.hi; if(v==null){c.setAttribute("visibility","hidden");return;}
+      c.setAttribute("visibility","visible"); const X=x(p[0]),Y=Tp+(hi-v)/(hi-lo)*(H-Tp-B); c.firstElementChild.setAttribute("x1",X);c.firstElementChild.setAttribute("x2",X);c.lastElementChild.setAttribute("cx",X);c.lastElementChild.setAttribute("cy",Y);});};
+  svgs.forEach(g=>{
+    g.onpointermove=e=>{const b=g.getBoundingClientRect(),t=((e.clientX-b.left)/b.width*W-L)/(W-L-Rr)*tmax; let a=0,z=tel.length-1; while(a<z){const m=(a+z)>>1;tel[m][0]<t?a=m+1:z=m;} if(a&&t-tel[a-1][0]<tel[a][0]-t)a--; show(a);};
+    g.onkeydown=e=>{const s={ArrowLeft:-1,ArrowRight:1,PageUp:-20,PageDown:20}[e.key]; if(s){show(cur+s);e.preventDefault();}};
+  });
+  show(0);
+}
+
+// ---------- події ----------
+$("th").onclick=e=>{const k=e.target.closest("button")?.dataset.s;if(!k)return;const c=COLS.find(c=>c.k===k);sort=sort.k===k?{k,d:-sort.d}:{k,d:c.n||k==="time"?-1:1};apply();$("th").querySelector(`[data-s="${k}"]`).focus();};
+$("tb").onclick=e=>{const vl=e.target.closest("a[data-v]");if(vl){e.preventDefault();$("fVeh").value=vl.dataset.v;apply();return;}const u=e.target.closest("a[data-u]");if(u){e.preventDefault();$("fQ").value=u.dataset.u;$("fLast").checked=false;apply();return;}
+  const tr=e.target.closest("tr[data-i]");if(tr&&!String(getSelection())){opener=tr;openRun(VIEW[+tr.dataset.i].id);}};
+$("tb").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("tr[data-i]")){opener=e.target;openRun(VIEW[+e.target.dataset.i].id);}};
+$("modal").onclick=e=>{if(e.target===$("modal"))closeRun();};
+document.onkeydown=e=>{if(e.key==="Escape"&&$("modal").classList.contains("on"))closeRun();};
+["fVeh","fDays","fRes","fUnit","fFw","fLast","fGrp"].forEach(i=>$(i).onchange=apply); $("fQ").oninput=apply;
+$("bClr").onclick=()=>{["fVeh","fDays","fRes","fUnit","fFw","fQ"].forEach(i=>$(i).value="");$("fLast").checked=false;$("fGrp").checked=true;sort={k:"time",d:-1};apply();};
+$("bRef").onclick=load;
+$("bCsv").onclick=()=>{
+  const q=v=>{let s=String(v??"");if(/^[=+@]/.test(s))s="'"+s;return /[;"\n]/.test(s)?`"${s.replace(/"/g,'""')}"`:s;};
+  const rows=[COLS.map(c=>q(c.t.replace(/-\n/g,"").replace(/\n/g," "))),...VIEW.map(r=>COLS.map(c=>q(c.c?c.c(r):num(r[c.k],c.d))))];
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["﻿"+rows.map(r=>r.join(";")).join("\r\n")],{type:"text/csv"}));
+  a.download="esc_history.csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
+load();
+</script>
+</body>
+</html>

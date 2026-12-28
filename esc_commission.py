@@ -4,13 +4,15 @@
 
 Шаги:
   1. Поиск ESC по USB (виртуальный COM, ST VID 0483:5740) и чтение версии/имени платы/UUID
-  2. Прошивка: сначала встроенный бутлоадер, затем .bin (если версия не 7.00 или указан --fw)
+  2. Прошивка: сначала встроенный бутлоадер, затем .bin (если версия/плата не та или указан --fw)
   2b. Сброс mcconf/appconf на дефолты прошивки (как в мастере Setup Motors FOC)
   3. Загрузка app/motor XML через `VESC_Tool --setAppConf / --setMcConf` + проверка чтением обратно
   4. Автоопределение R / L / flux linkage (COMM_DETECT_APPLY_ALL_FOC, прошивка сама сохраняет результат)
   5. Автоопределение таблицы Холла (COMM_DETECT_HALL_FOC) и запись её в конфиг
   6. Ступенчатый тест на оборотах с контролем тока, напряжения, температуры и fault-кодов
   7. Отчёт: report_<uuid>_<время>.json + telemetry_<uuid>_<время>.csv
+
+Направление правых моторов задаётся перестановкой фаз, m_invert_direction скрипт не пишет.
 
 ВАЖНО: шаги 4-6 вращают мотор. Мотор должен быть свободен от нагрузки и закреплён.
 Порт COM нельзя держать открытым одновременно в этом скрипте и в VESC Tool, закройте GUI VESC Tool.
@@ -25,13 +27,14 @@ import subprocess
 import threading
 import sys
 import time
+import zlib
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
 import serial
 import serial.tools.list_ports
 
-# ---------- COMM id из bldc/datatypes.h (fw 6.05) ----------
+# ---------- COMM id из bldc/datatypes.h (fw 6.05; на 7.00 с железом ещё не проверено) ----------
 COMM_FW_VERSION = 0
 COMM_SET_DUTY = 5
 COMM_SET_CURRENT = 6
@@ -183,6 +186,22 @@ class Vesc:
                 "duty": duty / 1000, "erpm": erpm, "vin": vin / 10, "fault": fault}
 
 
+def _controller_id(self):
+    """VESC ID (controller_id) - бит 17 в COMM_GET_VALUES_SELECTIVE; None, если ESC не ответил."""
+    p = self.request(bytes([COMM_GET_VALUES_SELECTIVE]) + struct.pack(">I", 1 << 17), COMM_GET_VALUES_SELECTIVE, 1.0)
+    return p[5] if p and len(p) == 6 else None
+
+
+Vesc.controller_id = _controller_id
+
+
+def app_text_with_id(text, vesc_id):
+    """app XML с заданным VESC ID: тег заменяется, а если его нет - добавляется."""
+    tag = f"<controller_id>{int(vesc_id)}</controller_id>"
+    text, n = re.subn(r"<controller_id>[^<]*</controller_id>", tag, text)
+    return text if n else text.replace("</APPConfiguration>", f"    {tag}\n</APPConfiguration>")
+
+
 def _load_defaults(self):
     """Как мастер Setup Motors FOC: берём дефолты у прошивки и записываем их обратно."""
     for get_id, set_id, name in ((15, 13, "mcconf"), (18, 16, "appconf")):
@@ -211,6 +230,37 @@ def find_port(explicit=None, wait=0):
         if time.time() - t0 > wait:
             raise RuntimeError("ESC не знайдено по USB (VID 0483, PID 5740)")
         time.sleep(0.5)
+
+
+def hw_matches(names, hw):
+    """names: имена плат через запятую; достаточно совпадения с одним."""
+    return any(n.strip().upper() in hw.upper() for n in names.split(",") if n.strip())
+
+
+def fw_image_hw(raw):
+    """Имя платы, зашитое в образ (строка org.vesc.<плата>), или None."""
+    m = re.search(rb"org\.vesc\.([ -~]+)", raw)
+    return m.group(1).decode() if m else None
+
+
+# git-хэш сборки (есть внутри .bin) -> версия; проверено по github.com/vedderb/bldc, conf_general.h
+KNOWN_BUILDS = {
+    "b794314b": "6.00", "f7c2b34e": "6.02", "820e853e": "6.05", "94b305ec124b": "6.06",
+    "a4388529522c": "7.00", "c835e9f10989": "7.00", "2a8de79a5f57": "7.00", "20cbb3626872": "7.00",
+}
+
+
+def fw_file_info(path):
+    """Что за .bin: плата и версия. Версия - по git-хэшу сборки, иначе по имени файла (7_0_..., 6.05...), иначе ""."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    version, source = next(((v, "build") for h, v in KNOWN_BUILDS.items() if h.encode() in raw), ("", ""))
+    if not version:
+        m = re.search(r"(?<!\d)([3-9])[._](\d{1,2})(?!\d)", os.path.basename(path))
+        if m:
+            version, source = f"{m[1]}.{int(m[2]):02d}", "name"
+    return {"file": os.path.basename(path), "hw": fw_image_hw(raw) or "", "version": version, "version_source": source,
+            "crc": zlib.crc32(raw)}
 
 
 # ---------- VESC Tool CLI и XML ----------
@@ -346,17 +396,23 @@ class Runner:
         if not info:
             return self.step("Ідентифікація", "FAIL", f"немає відповіді на {self.port}")
         self.dev = info
-        ok = self.a.hw_name.upper() in info["hw"].upper()
+        ok = hw_matches(self.a.hw_name, info["hw"])
         return self.step("Ідентифікація", "PASS" if ok else "FAIL",
                          f"{info['hw']} fw {info['major']}.{info['minor']:02d} uuid {info['uuid']} {self.port}"
                          + ("" if ok else f" (очікувалась плата {self.a.hw_name})"))
 
     def s2_firmware(self):
-        need = (self.dev["major"], self.dev["minor"]) != self.expected
+        new_hw = self.a.fw_hw_name or self.a.hw_name  # имя платы, под которым ESC отвечает ПОСЛЕ прошивки
+        need = (self.dev["major"], self.dev["minor"]) != self.expected or not hw_matches(new_hw, self.dev["hw"])
         if not (need or self.a.fw):
-            return self.step("Прошивка", "SKIP", f"версія вже {self.a.fw_version}")
+            return self.step("Прошивка", "SKIP", f"вже {self.a.fw_version} {self.dev['hw']}")
         if not self.a.fw:
-            return self.step("Прошивка", "FAIL", f"версія не {self.a.fw_version}, вкажіть --fw файл.bin (VESC_default_no_hw_limits.bin)")
+            return self.step("Прошивка", "FAIL", f"на ESC не {self.a.fw_version} {new_hw}, вкажіть --fw файл.bin")
+        with open(self.a.fw, "rb") as f:
+            raw = f.read()
+        img_hw = fw_image_hw(raw)
+        if img_hw and not hw_matches(new_hw, img_hw):  # до любых записей в ESC
+            return self.step("Прошивка", "FAIL", f"файл прошивки для плати {img_hw}, а очікується {new_hw}. Нічого не прошито")
         exe = self.a.vesc_tool
         if not self.a.no_bootloader:
             self.disconnect()
@@ -369,8 +425,6 @@ class Runner:
                 return self.step("Прошивка", "FAIL", "після бутлоадера ESC не відповідає")
         if not self.vesc:
             self.port = self.connect(wait=10)
-        with open(self.a.fw, "rb") as f:
-            raw = f.read()
 
         def prog(done, total):
             if self.on_progress:
@@ -399,7 +453,7 @@ class Runner:
                 self.disconnect()
                 time.sleep(2)
         good = bool(info) and (info["major"], info["minor"]) == self.expected and \
-            self.a.hw_name.upper() in info["hw"].upper()
+            hw_matches(new_hw, info["hw"])
         if info:
             self.dev.update(info)
         return self.step("Прошивка", "PASS" if good else "FAIL",
@@ -453,13 +507,10 @@ class Runner:
                          "; ".join(bad) if bad else f"записано {len(todo)} з {len(tags)} параметрів, решта вже збігалася")
 
     def s3_config(self):
-        """До калібрування ставимо лише foc_phase_filter_enable = false (як у майстрі VESC Tool — без інших попередніх налаштувань).
+        """До калібрування застосовуємо лише foc_phase_filter_enable=0 (як у майстрі VESC Tool — без попередніх налаштувань).
         Калібрування перезаписує ліміти струму, тому весь набір із XML застосовується в кінці (apply_final_settings)."""
-        tags = read_flat_xml(self.a.mc_xml)
-        if self.a.initial_full:
-            tags["foc_phase_filter_enable"] = "0"
-        else:
-            tags = {"foc_phase_filter_enable": "0"}  # перед калибровкой всегда false, независимо от XML
+        tags = read_flat_xml(self.a.mc_xml) if self.a.initial_full else {}
+        tags["foc_phase_filter_enable"] = "0"  # перед калібруванням фільтр фаз завжди вимкнений, незалежно від XML
         r = self._overlay_mc("Початкові налаштування", tags, "initial")
         self.config_loaded = True  # навіть при збої: у кінці все одно спробуємо застосувати повний набір
         return r
@@ -551,11 +602,26 @@ class Runner:
         """Возвращаем рабочий app-конфиг из --app-xml (например PPM)."""
         self.disconnect()
         src = self.app_backup or self.a.app_xml
+        vesc_id = 0 if self.app_backup else self.a.vesc_id  # быстрый тест ID не меняет
+        if vesc_id:
+            with open(src, encoding="utf-8") as f:
+                text = app_text_with_id(f.read(), vesc_id)
+            src = os.path.join(self.a.out, f"app_id_{self.stamp}.xml")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(text)
         ok, log = vesc_tool(self.a.vesc_tool, self.port, "--setAppConf", src)
         if ok:
             self.app_overridden = False
+            if not self.app_backup:  # повний режим: перевіряємо, що app XML справді записався (PPM, median filter...)
+                path = os.path.join(self.a.out, f"app_readback_{self.stamp}.xml")
+                okr, logr = vesc_tool(self.a.vesc_tool, self.port, "--getAppConf", path)
+                if not (okr and os.path.exists(path)):
+                    return self.step("Повернення застосунку", "FAIL", f"записано, але не вдалося прочитати назад: {logr[-300:]}")
+                bad = compare(read_flat_xml(src), read_flat_xml(path))
+                if bad:
+                    return self.step("Повернення застосунку", "FAIL", "; ".join(bad))
         return self.step("Повернення застосунку", "PASS" if ok else "FAIL",
-                         "app-конфіг відновлено" if ok else f"НЕ ВІДНОВЛЕНО, завантажте вручну {src}: {log[-300:]}")
+                         "app-конфіг відновлено" + (f", VESC ID {vesc_id}" if vesc_id else "") if ok else f"НЕ ВІДНОВЛЕНО, завантажте вручну {src}: {log[-300:]}")
 
     def _drive(self, cmd, secs, tag):
         """Держит команду secs секунд, пишет телеметрию, следит за пределами. Возвращает (сэмплы, причина_остановки)."""
@@ -700,10 +766,10 @@ class Runner:
 
     def finish(self):
         uid = self.dev.get("uuid", "unknown")
-        base = f"{uid}_{self.stamp}"
+        base = "_".join(x for x in (self.a.vehicle, uid, self.stamp) if x)
         overall = all(s["status"] in ("PASS", "SKIP") for s in self.steps)
         with open(os.path.join(self.a.out, f"report_{base}.json"), "w", encoding="utf-8") as f:
-            json.dump({"device": self.dev, "overall": "PASS" if overall else "FAIL", "steps": self.steps},
+            json.dump({"vehicle": self.a.vehicle, "device": self.dev, "overall": "PASS" if overall else "FAIL", "steps": self.steps},
                       f, ensure_ascii=False, indent=2)
         if self.telemetry:
             with open(os.path.join(self.a.out, f"telemetry_{base}.csv"), "w", newline="") as f:
@@ -784,10 +850,13 @@ def build_parser():
     ap.add_argument("--vesc-tool", required=True, help=r'путь к VESC_Tool.exe')
     ap.add_argument("--mc-xml", required=True)
     ap.add_argument("--app-xml", required=True)
-    ap.add_argument("--side", default="left", choices=["left", "right"], help=argparse.SUPPRESS)  # устарело: реверс не применяется (фазы меняют физически)
+    ap.add_argument("--vehicle", default="", help="номер борта, напр. S0123 (пишется в отчёт)")
+    ap.add_argument("--vesc-id", type=int, default=0, choices=range(0, 254), metavar="0..253", help="VESC ID (controller_id) по месту мотора; 0 = не менять")
     ap.add_argument("--fw-version", default="7.00", help="ожидаемая версия прошивки после прошивки, напр. 7.00")
-    ap.add_argument("--hw-name", default="75_300_R2", help="ожидаемое имя платы из прошивки")
-    ap.add_argument("--fw", help="файл прошивки .bin (VESC_default_no_hw_limits.bin для 75_300_R2); если задан, прошивает всегда")
+    ap.add_argument("--hw-name", default="75_300_R2,Flipsky_75",
+                    help="допустимые имена подключённой платы через запятую (75_300_R2 и Flipsky_75 - варианты прошивки одной платы)")
+    ap.add_argument("--fw-hw-name", default="", help="имя платы в файле прошивки и в ESC после неё (пусто = любое из --hw-name)")
+    ap.add_argument("--fw", help="файл прошивки .bin (7_0_75300_R2_VESC_default_no_hw_limits.bin); если задан, прошивает всегда")
     ap.add_argument("--no-bootloader", action="store_true", help="не шить бутлоадер перед прошивкой")
     ap.add_argument("--no-reset", action="store_true", help="не сбрасывать конфиг на дефолт")
     ap.add_argument("--port", help="например COM5 (по умолчанию автопоиск)")

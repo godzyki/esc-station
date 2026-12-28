@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Станція ESC</title>
+<script src="/theme.js"></script>
+<script src="/wiring.js"></script>
 <style>
 :root{
   --bg:#f4f5f7; --card:#ffffff; --text:#1c2230; --muted:#6a7385; --line:#dde1e8;
   --accent:#2457d6; --accent-t:#ffffff; --ok:#17803d; --ok-bg:#e4f5ea; --bad:#c62828; --bad-bg:#fdeaea;
   --warn:#9a6700; --warn-bg:#fff4d6; --run:#2457d6; --run-bg:#e6edfd; --idle-bg:#eceef2;
 }
-@media (prefers-color-scheme:dark){
-  :root{--bg:#14171d; --card:#1d222b; --text:#e8ebf1; --muted:#98a1b3; --line:#2f3643;
+:root[data-theme=dark]{color-scheme:dark;--bg:#14171d; --card:#1d222b; --text:#e8ebf1; --muted:#98a1b3; --line:#2f3643;
     --accent:#6c93ff; --accent-t:#0e1320; --ok:#5ed38a; --ok-bg:#16301f; --bad:#ff7b7b; --bad-bg:#3a1a1a;
     --warn:#f0c14b; --warn-bg:#3a3012; --run:#6c93ff; --run-bg:#1b2745; --idle-bg:#262c37;}
-}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
 header{display:flex;align-items:center;gap:12px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line)}
@@ -75,6 +75,7 @@ details summary{cursor:pointer;font-weight:600}
 @media (max-width:600px){.frm{grid-template-columns:1fr}}
 .frm label{font-size:13.5px;color:var(--muted)}
 input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);width:100%}
+.veh{display:flex;align-items:center;gap:6px;margin:4px 0} .veh span,.veh input[type=text]{font-size:24px;font-weight:600} .veh input[type=text]{width:120px;letter-spacing:3px}
 .err{color:var(--bad);font-weight:600;margin-top:10px}
 </style>
 </head>
@@ -83,7 +84,9 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
   <div><h1>Станція прошивки та тесту ESC</h1><div class="sub" id="hsub"></div></div>
   <span id="demo" class="demo" style="display:none">ДЕМО</span>
   <span class="sp"></span>
-  <button id="btnUpd" class="primary" style="display:none"></button>
+  <a href="/load" target="_blank"><button type="button" tabindex="-1">Навантажувальний стенд</button></a>
+  <a href="/logs" target="_blank"><button type="button" tabindex="-1">Історія тестів</button></a>
+  <button id="btnUpd" class="primary" hidden></button>
   <button id="btnSet">Налаштування</button>
 </header>
 <main>
@@ -95,9 +98,9 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
 <div class="modal" id="modal"><div class="card">
   <h2>Налаштування</h2>
   <div class="small muted">Шляхи без диска рахуються від папки програми. Змінювати можна лише поза серією.</div>
-  <div class="frm" id="frm" style="margin-top:12px"></div>
-  <h3 style="margin:16px 0 6px">Оновлення</h3>
-  <div id="updbox" class="small"></div>
+  <div class="frm" style="margin-top:12px"><label for="theme">Тема (застосовується одразу)</label><select id="theme"><option value="auto">Як у Windows</option><option value="light">Світла</option><option value="dark">Темна</option></select></div>
+  <div class="frm" id="frm" style="margin-top:8px"></div>
+  <div class="frm" style="margin-top:8px"><label>Оновлення програми</label><div><div id="updt"></div><div class="btns" style="margin-top:6px"><button id="uChk">Перевірити оновлення</button><button id="uIns" class="primary" hidden></button></div></div></div>
   <div class="err" id="serr"></div>
   <div class="btns"><button class="primary" id="sSave">Зберегти</button><button id="sCancel">Закрити</button></div>
 </div></div>
@@ -106,12 +109,12 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const STAT={pending:"Очікує",waiting:"Чекає підключення",running:"Іде",PASS:"Пройдено",FAIL:"Помилка",skipped:"Пропущено"};
+let vehicle=""; // 4 цифри номера борту
 let S=null, checks={}, ackWarn=false, selected=null, lastKey="", startErr="";
 function pos(){const i=S.sel.indexOf(S.current);return {n:i+1,total:S.sel.length,last:i===S.sel.length-1};}
 
 async function post(url,body){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});return r.json();}
 const act=(a,extra)=>post("/api/action",Object.assign({action:a},extra||{}));
-
 
 function renderUnits(){
   $("units").innerHTML=S.units.map((u,i)=>{
@@ -122,7 +125,7 @@ function renderUnits(){
     if(u.status==="PASS"&&u.motor) extra=`<div class="umeta">R ${u.motor.R_mohm} мОм · flux ${u.motor.flux_mWb} мВб</div>`;
     if(u.status==="FAIL"&&u.error) extra=`<div class="umeta" style="color:var(--bad)">${esc(u.error.slice(0,90))}</div>`;
     if(u.uuid) extra+=`<div class="umeta">UUID …${esc(u.uuid.slice(-8))}${u.fw?" · fw "+esc(u.fw):""}</div>`;
-    return `<div class="unit ${u.status}${cur}"><div class="num">${i+1}</div><div><div class="uname">${esc(u.name)}</div>${meta}${extra}</div></div>`;
+    return `<div class="unit ${u.status}${cur}"><div class="num">${i+1}</div><div><div class="uname">${esc(u.name)} <span class="umeta">· ID ${u.vesc_id}</span></div>${meta}${extra}</div></div>`;
   }).join("");
 }
 
@@ -144,19 +147,36 @@ function maxRpm(){
   if(!e.length||!S.poles)return null; return {erpm:Math.max(...e),rpm:Math.round(Math.max(...e)/(S.poles/2))};
 }
 
+// що саме буде прошито: видно до запуску і перед кожним комплектом
+function fwHtml(){
+  const c=S.cfg, t=S.fw_target;
+  if(c.fw_mode==="skip") return `<div class="banner warn"><b>Прошивка: не шити</b><div class="d">ESC має вже мати версію ${esc(c.fw_version)} · ${esc(c.fw_hw_name)}</div></div>`;
+  if(!t&&!S.demo) return `<div class="banner bad"><b>Файл прошивки не знайдено</b><div class="d">${esc(c.fw)}</div></div>`;
+  const how=c.fw_mode==="auto"?"лише якщо на ESC інша версія або плата":"завжди";
+  const src=t&&!t.version?" Версію з файлу визначити не вдалося, взято з налаштувань.":"";
+  return `<div class="banner run"><b>Шиємо на ${esc(c.fw_version)} · ${esc(c.fw_hw_name)}</b><div class="d">${esc(c.fw)} — ${how}.${src}<br>VESC Tool: ${esc(c.vesc_tool)}</div></div>`;
+}
+
 function panelIdle(){
   if(selected===null) selected=S.units.map(u=>u.code);
-  const f=S.cfg.fw_mode, fwt=f==="auto"?"шити, лише якщо версія не "+esc(S.cfg.fw_version):f==="force"?"шити завжди":"не шити";
   return `<h2>Готово до запуску</h2>
   <div class="muted">Програма по черзі проведе чотири комплекти: підкаже, який ESC підключити, і виконає прошивку, налаштування та тест.</div>
+  <h3><label for="veh">Номер борту</label></h3>
+  <div class="veh"><span>S</span><input type="text" id="veh" inputmode="numeric" autocomplete="off" placeholder="0000" aria-describedby="vehh"></div>
+  <div class="small muted" id="vehh">Рівно 4 цифри. Під цим номером прогони зберігаються в історії та звітах.</div>
+  ${fwHtml()}
+  <h3>Схема підключення дротів мотора</h3>${wiringBoth()}
+  <div class="small muted">Програмний реверс не використовується: напрямок правих моторів задають переставлені жовтий і зелений дроти.</div>
   <h3>Які комплекти перевіряти</h3>
-  ${S.units.map(u=>`<label class="chk"><input type="checkbox" data-sel="${u.code}" ${selected.includes(u.code)?"checked":""}><div><b>${esc(u.name)}</b></div></label>`).join("")}
-  <div class="kv"><div><b>Прошивка</b>${fwt}</div><div><b>Тест</b>${esc(S.cfg.test_mode==="rpm"?"за швидкістю":"за шпаруватістю")}, ${esc(S.cfg.test_erpm)} ерпм</div><div><b>Плата</b>${esc(S.cfg.hw_name)}</div></div>
+  ${S.units.map(u=>`<label class="chk"><input type="checkbox" data-sel="${u.code}" ${selected.includes(u.code)?"checked":""}><div><b>${esc(u.name)}</b> <span class="muted small">· VESC ID ${u.vesc_id}</span></div></label>`).join("")}
+  <div class="kv"><div><b>Тест</b>${esc(S.cfg.test_mode==="rpm"?"за швидкістю":"за шпаруватістю")}, ${esc(S.cfg.test_erpm)} ерпм</div><div><b>Плата</b>${esc(S.cfg.fw_hw_name||S.cfg.hw_name)}</div></div>
   ${startErr?`<div class="err">${esc(startErr)}</div>`:""}
   <div class="btns"><button class="primary" id="bStart" ${selected.length?"":"disabled"}>Почати серію (повна)</button>
   <button id="bQuick" ${selected.length?"":"disabled"}>Швидкий тест</button></div>
   <div class="muted small" style="margin-top:8px"><b>Швидкий тест</b> — лише перевірка обертання на ${esc(S.cfg.test_erpm)} ерпм (вперед і назад) та вимір струму. Без прошивки, скидання, завантаження налаштувань і калібрувань; конфіг ESC не змінюється (на час тесту застосунок вимикається, а потім повертається як було).</div>`;
 }
+
+const veh=()=>S.vehicle?`Борт <b>${esc(S.vehicle)}</b> · `:"";
 
 function panelConnect(){
   const u=S.units[S.current], P=pos();
@@ -164,15 +184,17 @@ function panelConnect(){
   const m=maxRpm();
   const c=[
     `Відключіть USB від попереднього ESC. Підключіть кабель USB до ESC «<b>${esc(u.name)}</b>» (підключений має бути лише він).`,
-    `Подайте живлення від акумулятора на цей ESC. Мотор і датчики Холла підключені.${S.quick?" Налаштування ESC вже мають бути завантажені (швидкий тест їх не чіпає).":""}`,
+    `Подайте живлення від акумулятора на цей ESC. Дроти мотора підключені за схемою вище, датчики Холла підключені.${S.quick?" Налаштування ESC вже мають бути завантажені (швидкий тест їх не чіпає).":""}`,
     `Мотор закріплений і вільно обертається${m?` (на тесті він розженеться до ${m.erpm} ерпм, близько ${m.rpm} об/хв)`:""}. Поруч немає нічого, за що можна зачепитися.`
   ];
   const all=c.every((_,i)=>checks[i])&&(!S.warn||ackWarn);
-  return `<div class="muted small">Комплект ${P.n} з ${P.total}</div>
-  <h2>${esc(u.name)} </h2>
-  ${S.quick?`<div class="banner run">Режим: ШВИДКИЙ ТЕСТ — без прошивки та налаштувань</div>`:""}
+  return `<div class="muted small">${veh()}Комплект ${P.n} з ${P.total}</div>
+  <h2>${esc(u.name)}</h2>
+  ${S.quick?"":`<div class="muted small">Наприкінці налаштування запишеться VESC ID ${u.vesc_id}</div>`}
+  ${S.quick?`<div class="banner run">Режим: ШВИДКИЙ ТЕСТ — без прошивки та налаштувань</div>`:fwHtml()}
   ${S.message?`<div class="banner bad">${esc(S.message)}</div>`:""}
-  ${S.warn?`<div class="banner warn">${esc(S.warn)}<div class="d"><label style="cursor:pointer"><input type="checkbox" id="ackw" ${ackWarn?"checked":""}> Підтверджую, що підключено потрібний ESC</label></div></div>`:""}
+  <h3>Підключення мотора</h3>${wiringHtml(u.code)}
+  ${S.warn?`<div class="banner warn">${esc(S.warn)}${S.swap&&wiringSide(S.swap)!==wiringSide(u.code)?`<div class="d"><b>Сторона змінюється. ${swapText(S.swap,u.code)}</b></div>${swapHtml(S.swap,u.code)}`:""}<div class="d"><label style="cursor:pointer"><input type="checkbox" id="ackw" ${ackWarn?"checked":""}> Підтверджую, що підключено потрібний ESC</label></div></div>`:""}
   ${c.map((t,i)=>`<label class="chk"><input type="checkbox" data-chk="${i}" ${checks[i]?"checked":""}><div>${t}</div></label>`).join("")}
   <div class="btns"><button class="primary" id="bGo" ${all?"":"disabled"}>Старт</button>
   <button id="bSkip">Пропустити комплект</button><button class="danger" id="bAbort">Завершити серію</button></div>`;
@@ -187,7 +209,7 @@ function panelRunning(){
   const u=S.units[S.current];
   const d=S.device?`<div class="kv"><div><b>Плата</b>${esc(S.device.hw)}</div><div><b>Прошивка</b>${S.device.major}.${String(S.device.minor).padStart(2,"0")}</div><div><b>UUID</b>…${esc(S.device.uuid.slice(-8))}</div></div>`:"";
   const P=pos();
-  return `<div class="muted small">Комплект ${P.n} з ${P.total}</div>
+  return `<div class="muted small">${veh()}Комплект ${P.n} з ${P.total}</div>
   <h2>${esc(u.name)}: виконується</h2>${d}
   <div class="banner warn">Не відключайте USB і живлення. Мотор обертатиметься.</div>
   ${stepsHtml(u)}
@@ -205,7 +227,7 @@ function panelDone(){
   const cur=(u.test_steps&&u.test_steps.length)?`<h3>Швидкість і струм по ступенях</h3><div style="overflow:auto"><table><thead><tr><th>Ступінь</th><th>ерпм</th><th>об/хв</th><th>I мотора макс, А</th><th>I мотора сер, А</th><th>I батареї макс, А</th><th>I батареї сер, А</th></tr></thead><tbody>`+
     u.test_steps.map(t=>`<tr><td>${esc(t.target)}</td><td>${t.erpm}</td><td>${t.rpm}</td><td>${t.i_motor_max}</td><td>${t.i_motor_avg}</td><td>${t.i_in_max}</td><td>${t.i_in_avg}</td></tr>`).join("")+
     `</tbody></table></div><div class="muted small">Макс — по всій ступені (включно з розгоном), середнє — за останню секунду сталого режиму.</div>`:"";
-  return `<div class="muted small">Комплект ${P.n} з ${P.total}</div>
+  return `<div class="muted small">${veh()}Комплект ${P.n} з ${P.total}</div>
   <h2>${esc(u.name)}${S.quick?' <span class="chip">швидкий тест</span>':""}</h2>
   <div class="banner ${ok?"ok":"bad"}">${ok?(S.quick?"Тест пройдено":"Комплект пройшов усі перевірки"):"Комплект не пройшов"}${!ok&&u.error?`<div class="d">${esc(u.error)}</div>`:""}</div>
   ${info}${cur}${u.test&&!cur?`<div class="small muted">Тест: ${esc(u.test)}</div>`:""}
@@ -224,7 +246,7 @@ function panelFinished(){
       <td>${u.uuid?"…"+esc(u.uuid.slice(-8)):"—"}</td><td>${esc(u.fw||"—")}</td><td>${m}</td>
       <td>${u.hall_gaps?u.hall_gaps.join("°, ")+"°":"—"}</td><td class="small">${esc(u.test||u.error||"—")}</td></tr>`;}).join("");
   const done=S.units.filter(u=>u.status==="PASS").length, tot=S.units.filter(u=>u.status!=="pending").length;
-  return `<h2>Підсумки серії</h2>
+  return `<h2>Підсумки серії · ${esc(S.vehicle)}</h2>
   <div class="banner ${done===tot&&tot>0?"ok":"warn"}">Пройдено ${done} з ${tot}</div>
   <div style="overflow:auto"><table><thead><tr><th>Комплект</th><th>Результат</th><th>UUID</th><th>fw</th><th>R мОм / L мкГн / flux мВб</th><th>Холл</th><th>Тест / помилка</th></tr></thead><tbody>${rows}</tbody></table></div>
   <div class="btns"><button class="primary" id="bOpen">Відкрити папку звітів</button>
@@ -233,48 +255,23 @@ function panelFinished(){
   <div class="small muted" style="margin-top:8px">${esc(S.run_dir)}</div>`;
 }
 
-function updText(){
-  const u=S.update||{};
-  if(u.applying) return u.message||"Завантаження оновлення…";
-  if(u.checking) return "Перевірка оновлень…";
-  if(!u.checked) return "Ще не перевірялось";
-  if(!u.ok) return "Не вдалося перевірити: "+(u.error||"невідома помилка");
-  if(u.available) return "Доступна нова версія "+u.latest;
-  return "Встановлена остання версія";
-}
 function renderUpd(){
-  const u=S.update||{}, av=u.available&&!u.applying;
-  const b=$("btnUpd");
-  b.style.display=av?"":"none"; if(av) b.textContent="Оновити до "+u.latest;
-  b.disabled=!["idle","finished"].includes(S.phase);
-  const box=$("updbox");
-  if(box && $("modal").classList.contains("on")){
-    const act=av?` <button id="uApply" ${S.can_update?"":"disabled"}>Оновити до ${esc(u.latest)}</button>`:"";
-    const note=av&&!S.can_update?`<div class="muted">Самооновлення працює лише в зібраному exe; зі скрипта виконайте git pull.</div>`:"";
-    const nt=av&&u.notes?`<div class="muted" style="white-space:pre-wrap">${esc(u.notes)}</div>`:"";
-    const key=JSON.stringify([updText(),av,S.can_update,S.version]);
-    if(box.dataset.k!==key){
-      box.dataset.k=key;
-      box.innerHTML=`<div>Встановлена версія: <b>${esc(S.version)}</b></div><div>${esc(updText())}</div>${nt}${note}
-      <div class="btns" style="margin-top:8px"><button id="uCheck" ${u.checking||u.applying?"disabled":""}>Перевірити оновлення</button>${act}</div>`;
-      if($("uCheck")) $("uCheck").onclick=()=>post("/api/update_check",{}).then(poll1);
-      if($("uApply")) $("uApply").onclick=applyUpdate;
-    }
-  }
+  const u=S.update, av=u.available&&!u.state;
+  $("btnUpd").hidden=!av||!u.can||!["idle","finished"].includes(S.phase); $("btnUpd").textContent=$("uIns").textContent=`Оновити до ${u.latest}`;
+  $("uIns").hidden=!av||!u.can; $("uChk").disabled=!!u.state;
+  $("updt").textContent=`Встановлено ${S.version}. `+(u.state==="checking"?"Перевіряю…":u.state==="installing"?`Завантажую ${u.latest}: ${u.pct} %`:u.state==="restarting"?"Перезапускаю станцію…"
+    :u.error?`Не вийшло: ${u.error}`:av?`Доступна ${u.latest}.`+(u.can?"":" Оновлюється лише зібраний exe."):u.latest?"Це остання версія.":"");
 }
-async function applyUpdate(){
-  if(!confirm("Оновити станцію? Програма перезапуститься.")) return;
-  const r=await post("/api/update_apply",{});
-  if(!r.ok){alert(r.message||"Помилка оновлення");poll1();return;}
-  document.body.innerHTML='<div style="padding:40px;font:18px system-ui">Станція оновлена та перезапускається…</div>';
-  const t=async()=>{try{const x=await fetch("/api/state");if(x.ok){location.reload();return;}}catch(e){} setTimeout(t,1500);};
-  setTimeout(t,3000);
+async function installUpd(){
+  if(!confirm(`Оновити станцію до ${S.update.latest}? Вона перезапуститься. Прошивки, налаштування й звіти не зміняться.`))return;
+  const from=S.version, r=await post("/api/update_install"); if(!r.ok){alert(r.error);return;}
+  for(;;){ await new Promise(r=>setTimeout(r,700));
+    try{ const s=await (await fetch("/api/state")).json(); if(s.version!==from){location.reload();return;} S=s;render(); if(!s.update.state){alert(s.update.error);return;} }catch(e){} }
 }
-$("btnUpd").onclick=applyUpdate;
 function render(){
-  $("demo").style.display=S.demo?"":"none";
-  $("hsub").textContent=`${S.cfg.hw_name} · fw ${S.cfg.fw_version} · станція ${S.version}`;
   renderUpd();
+  $("demo").style.display=S.demo?"":"none";
+  $("hsub").textContent=`${S.cfg.fw_hw_name||S.cfg.hw_name} · fw ${S.cfg.fw_version} · станція ${S.version}${S.vehicle?` · борт ${S.vehicle}`:""}`;
   renderUnits();
   const ph=S.phase;
   const html=ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
@@ -286,12 +283,18 @@ function render(){
 }
 
 function bind(){
+  const ve=$("veh");
+  if(ve){
+    const sync=()=>{const ok=vehicle.length===4&&selected.length>0; $("bStart").disabled=$("bQuick").disabled=!ok;};
+    ve.value=vehicle; sync(); // значення не входить у розмітку панелі, тому оновлення стану не збиває введення
+    ve.oninput=()=>{vehicle=ve.value.replace(/\D/g,"").slice(0,4); ve.value=vehicle; sync();};
+  }
   document.querySelectorAll("[data-sel]").forEach(e=>e.onchange=()=>{selected=[...document.querySelectorAll("[data-sel]")].filter(x=>x.checked).map(x=>x.dataset.sel);$("panel").dataset.h="";render();});
   document.querySelectorAll("[data-chk]").forEach(e=>e.onchange=()=>{checks[e.dataset.chk]=e.checked;$("panel").dataset.h="";render();});
   const g=id=>$(id);
   if(g("ackw"))g("ackw").onchange=e=>{ackWarn=e.target.checked;$("panel").dataset.h="";render();};
-  if(g("bQuick"))g("bQuick").onclick=async()=>{const r=await post("/api/start",{units:selected,quick:true});startErr=r.ok?"":r.error;$("panel").dataset.h="";poll();};
-  if(g("bStart"))g("bStart").onclick=async()=>{const r=await post("/api/start",{units:selected});startErr=r.ok?"":r.error;$("panel").dataset.h="";poll();};
+  if(g("bQuick"))g("bQuick").onclick=async()=>{const r=await post("/api/start",{units:selected,quick:true,vehicle});startErr=r.ok?"":r.error;$("panel").dataset.h="";poll();};
+  if(g("bStart"))g("bStart").onclick=async()=>{const r=await post("/api/start",{units:selected,vehicle});startErr=r.ok?"":r.error;$("panel").dataset.h="";poll();};
   if(g("bGo"))g("bGo").onclick=()=>{act("start",{ack:ackWarn});};
   if(g("bSkip"))g("bSkip").onclick=()=>act("skip");
   if(g("bAbort"))g("bAbort").onclick=()=>{if(confirm("Завершити серію? Прогрес за вже перевіреними комплектами збережеться."))act("abort");};
@@ -300,32 +303,39 @@ function bind(){
   if(g("bNext2"))g("bNext2").onclick=()=>act("skip");
   if(g("bRetry"))g("bRetry").onclick=()=>act("retry");
   if(g("bOpen"))g("bOpen").onclick=()=>post("/api/open_reports");
-  if(g("bNew"))g("bNew").onclick=async()=>{selected=null;startErr="";await post("/api/action",{action:"reset"});$("panel").dataset.h="";poll1();};
+  if(g("bNew"))g("bNew").onclick=async()=>{selected=null;vehicle="";startErr="";await post("/api/action",{action:"reset"});$("panel").dataset.h="";poll1();};
 }
 
 async function poll1(){try{const r=await fetch("/api/state");S=await r.json();render();}catch(e){}}
 async function poll(){await poll1();setTimeout(poll,800);}
 
 // налаштування
-const FIELDS=[["vesc_tool","Шлях до VESC Tool (.exe)","t"],["fw","Файл прошивки (.bin)","t"],["mc_xml","XML мотора","t"],["app_xml","XML застосунку","t"],
- ["out","Папка звітів","t"],["port","COM-порт","p"],["hw_name","Назва плати","t"],["fw_version","Версія прошивки","t"],
+const FIELDS=[["vesc_tool","Шлях до VESC Tool (.exe)","t"],["fw","Прошивка","f"],["mc_xml","XML мотора","t"],["app_xml","XML застосунку","t"],
+ ["out","Папка звітів","t"],["port","COM-порт","p"],["hw_name","Допустимі плати при підключенні (через кому)","t"],["fw_version","Версія прошивки (визначається з файлу)","t"],
  ["fw_mode","Режим прошивки","s:force=завжди шити (бутлоадер + прошивка)|auto=лише якщо версія не збіглася|skip=не шити"],["flash_bootloader","Шити бутлоадер перед прошивкою","c"],
  ["max_power_loss","Втрати при детекті R/L, Вт","n"],["hall_current","Струм детекту Холлів, А","n"],["test_mode","Режим тесту","s:rpm=за швидкістю|duty=за шпаруватістю"],
  ["test_erpm","Швидкості тесту, ерпм","t"],["hold","Час на ступінь, с","n"],["test_max_current","Межа струму на тесті, А","n"],
  ["fet_temp_max","Межа температури ключів, °C","n"],["vin_min","Напруга мін, В","n"],["vin_max","Напруга макс, В","n"]];
+$("theme").onchange=e=>setTheme(e.target.value);
 async function openSettings(){
-  let ports=[]; try{ports=await (await fetch("/api/ports")).json();}catch(e){}
+  $("theme").value=getTheme();
+  let ports=[],fws=[]; try{ports=await (await fetch("/api/ports")).json();}catch(e){} try{fws=await (await fetch("/api/firmwares")).json();}catch(e){}
   $("frm").innerHTML=FIELDS.map(([k,l,t])=>{
     const v=S.cfg[k]; let inp;
     if(t==="p"){ const cur=S.cfg.port||""; const list=ports.slice(); if(cur&&!list.some(x=>x.device===cur))list.push({device:cur,desc:"(не знайдено зараз)",vesc:false});
       inp=`<select data-k="port"><option value="">Авто (знайти VESC по USB)</option>`+list.map(x=>`<option value="${esc(x.device)}" ${x.device===cur?"selected":""}>${esc(x.device)} — ${esc(x.desc)}${x.vesc?" ★ VESC":""}</option>`).join("")+`</select><div class="muted small">Авто працює, поки до ПК підключено один ESC. Список оновлюється при відкритті налаштувань.</div>`; }
+    else if(t==="f") inp=`<select data-k="fw">`+fws.map(x=>`<option value="${esc(x.path)}" data-v="${esc(x.version)}" data-tool="${esc(x.tool||"")}" ${x.path===v?"selected":""}>${x.missing?"НЕ ЗНАЙДЕНО":esc((x.version||"версія невідома")+" · "+(x.hw||"плата невідома"))} — ${esc(x.path)}</option>`).join("")+`</select><div class="muted small">Щоб додати прошивку, покладіть .bin у папку Firmware поруч із програмою.</div>`;
     else if(t==="c") inp=`<input type="checkbox" data-k="${k}" ${v?"checked":""}>`;
     else if(t[0]==="s") inp=`<select data-k="${k}">`+t.slice(2).split("|").map(o=>{const[a,b]=o.split("=");return `<option value="${a}" ${a===v?"selected":""}>${b}</option>`}).join("")+`</select>`;
     else inp=`<input type="${t==="n"?"number":"text"}" step="any" data-k="${k}" value="${esc(v)}">`;
     return `<label>${l}</label><div>${inp}</div>`;}).join("");
+  const fs=document.querySelector('#frm [data-k="fw"]'), fv=document.querySelector('#frm [data-k="fw_version"]');
+  const sync=()=>{const ver=fs.selectedOptions[0]?.dataset.v||""; if(ver)fv.value=ver; fv.readOnly=!!ver;
+    const tool=fs.selectedOptions[0]?.dataset.tool, ft=document.querySelector('#frm [data-k="vesc_tool"]'); if(tool&&ft)ft.value=tool;};
+  if(fs&&fv){fs.onchange=sync; sync();}
   $("serr").textContent=""; $("modal").classList.add("on");
-  $("updbox").dataset.k=""; renderUpd();
 }
+$("btnUpd").onclick=$("uIns").onclick=installUpd; $("uChk").onclick=()=>post("/api/update_check").then(poll1);
 $("btnSet").onclick=()=>{ if(!S)return; if(!["idle","finished"].includes(S.phase)){alert("Налаштування можна змінювати лише поза серією");return;} openSettings(); };
 $("sCancel").onclick=()=>$("modal").classList.remove("on");
 $("sSave").onclick=async()=>{

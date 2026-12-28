@@ -13,6 +13,8 @@ import argparse
 import csv
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -21,29 +23,35 @@ import webbrowser
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-for _st in (sys.stdout, sys.stderr):  # консоль Windows може бути не UTF-8; без цього друк укр. тексту падає
-    try:
-        _st.reconfigure(errors="replace")
-    except Exception:
-        pass
+from urllib.parse import parse_qs, urlsplit
 
 import esc_commission as ec
+import esc_load
+import esc_logs
 import updater
+
+VERSION = "1.15.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.0
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
 BASE = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 RES = getattr(sys, "_MEIPASS", BASE)  # встроенные ресурсы exe (интерфейс)
-CONFIG_PATH = os.path.join(BASE, "station_config.json")
-UNITS_PATH = os.path.join(BASE, "station_units.json")
+# Раскладка папок рядом с программой. Если файла нет в своей папке, он ищется и просто рядом с программой.
+CONF_DIR, FW_DIR, PRESET_DIR, VT_DIR = "Conf", "Firmware", "Presets", "VESC Tool"
+FILE_DIRS = {"vesc_tool": VT_DIR, "fw": FW_DIR, "mc_xml": PRESET_DIR, "app_xml": PRESET_DIR}
+CONFIG_PATH = os.path.join(BASE, CONF_DIR, "station_config.json")
+UNITS_PATH = os.path.join(BASE, CONF_DIR, "station_units.json")
 UI_PATH = os.path.join(RES, "station_ui.html")
+LOGS_UI_PATH = os.path.join(RES, "station_logs.html")
+LOAD_UI_PATH = os.path.join(RES, "station_load.html")
+WIRING_JS_PATH = os.path.join(RES, "station_wiring.js")
+LOAD_CONFIG_PATH = os.path.join(BASE, CONF_DIR, "load_config.json")
 
 UNITS = [  # порядок обхода
-    ("FL", "Передній лівий", "left"),
-    ("FR", "Передній правий", "right"),
-    ("RL", "Задній лівий", "left"),
-    ("RR", "Задній правий", "right"),
+    ("FL", "Передній лівий"),
+    ("FR", "Передній правий"),
+    ("RL", "Задній лівий"),
+    ("RR", "Задній правий"),
 ]
 
 PLAN = ["Ідентифікація", "Прошивка", "Скидання до дефолту", "Початкові налаштування", "Автовизначення R/L/flux",
@@ -53,14 +61,14 @@ PLAN = ["Ідентифікація", "Прошивка", "Скидання до
 QUICK_PLAN = ["Ідентифікація", "Параметри мотора", "Застосунок на час тесту", "Тест зв'язки", "Повернення застосунку"]
 
 DEFAULT_CONFIG = {
-    "vesc_tool": next((n for n in ("vesc_tool_7.00.exe", "vesc_tool_7.0.exe", "vesc_tool_6.05.exe")
-                       if os.path.isfile(os.path.join(BASE, n))), r"c:\vesc_tool_free_windows\vesc_tool_7.00.exe"),
-    "fw": "firmware/7_0_flipsky_75_no_limits.bin",
-    "mc_xml": "motor_general_1kvt_min.xml",
-    "app_xml": "app_min.xml",
+    "vesc_tool": os.path.join(VT_DIR, "vesc_tool_7.00.exe"),
+    "fw": os.path.join(FW_DIR, "7_0_75300_R2_VESC_default_no_hw_limits.bin"),
+    "mc_xml": os.path.join(PRESET_DIR, "motor_general_1kvt_min.xml"),
+    "app_xml": os.path.join(PRESET_DIR, "app_min.xml"),
     "out": "reports",
     "port": "",
-    "hw_name": "75_300_R2",
+    "hw_name": "75_300_R2,Flipsky_75",  # допустимые платы: варианты прошивки одного и того же железа
+    "fw_hw_name": "75_300_R2",  # плата после прошивки; эти два поля станция берёт из выбранного .bin
     "fw_version": "7.00",
     "fw_mode": "force",           # force: всегда шить (бутлоадер + прошивка); auto: только если версия не совпала; skip: не шить
     "flash_bootloader": True,
@@ -74,6 +82,7 @@ DEFAULT_CONFIG = {
     "vin_min": 44.0,
     "vin_max": 58.4,
 }
+UPDATING = "Встановлюється оновлення станції: зачекайте перезапуску"
 NUM_KEYS = {"max_power_loss", "hall_current", "hold", "test_max_current", "fet_temp_max", "vin_min", "vin_max"}
 BOOL_KEYS = {"flash_bootloader"}
 
@@ -82,11 +91,99 @@ def resolve(path):
     path = (path or "").strip()
     if not path:
         return ""
-    if os.path.isabs(path) or (len(path) > 1 and path[1] == ":"):
-        return path
-    ext = os.path.join(BASE, path)          # файл поруч з exe/скриптом має пріоритет (можна підмінити вбудований)
-    emb = os.path.join(RES, path)           # вбудований у exe (прошивка, XML)
-    return ext if os.path.exists(ext) or not os.path.exists(emb) else emb
+    return path if os.path.isabs(path) or (len(path) > 1 and path[1] == ":") else os.path.join(BASE, path)
+
+
+def seed_files():
+    """Новый ПК: рядом с exe нет ни прошивок, ни настроек - кладём встроенные. Существующие файлы не трогаем."""
+    for sub, ext in ((FW_DIR, ".bin"), (PRESET_DIR, ".xml")):
+        src, dst = os.path.join(RES, sub), os.path.join(BASE, sub)
+        beside = [n for n in os.listdir(BASE) if n.lower().endswith(ext)]
+        if FROZEN and os.path.isdir(src) and not os.path.exists(dst) and not beside:
+            try:
+                shutil.copytree(src, dst)
+            except OSError as e:
+                print(f"Не вдалося створити папку {dst}: {e}")
+
+
+def locate(key, value):
+    """Путь из настроек -> где файл лежит на самом деле: как указано, в своей папке, рядом с программой."""
+    name = os.path.basename(value.replace("\\", "/"))
+    for cand in (value, os.path.join(FILE_DIRS[key], name), name):
+        if name and os.path.isfile(resolve(cand)):
+            return cand
+    return value
+
+
+def conf_read_path(path):
+    """Файл из Conf; если его там ещё нет - старое место рядом с программой."""
+    old = os.path.join(BASE, os.path.basename(path))
+    return old if not os.path.isfile(path) and os.path.isfile(old) else path
+
+
+TOOL_DIR = r"c:\vesc_tool_free_windows"  # запасная папка поиска VESC Tool
+
+
+def tool_version(path):
+    """(6, 5) из vesc_tool_6.05.exe; None, если имя нестандартное."""
+    m = re.fullmatch(r"vesc_tool_(\d+)\.(\d+)\.exe", os.path.basename(path or "").lower())
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def tool_for(version, current=""):
+    """VESC Tool той же версии, что и прошивка; нет такой - ближайшая более новая; нет и её - текущая.
+    Программа с нестандартным именем выбрана вручную, её не меняем."""
+    if not version or (current and tool_version(current) is None):
+        return current
+    need = tuple(int(x) for x in version.split("."))
+    if tool_version(current) == need and os.path.isfile(resolve(current)):
+        return current
+    found = {}
+    for folder, prefix in ((os.path.join(BASE, VT_DIR), VT_DIR), (BASE, ""), (TOOL_DIR, TOOL_DIR)):
+        for n in (os.listdir(folder) if os.path.isdir(folder) else []):
+            v = tool_version(n)
+            if v and v >= need:
+                found.setdefault(v, os.path.join(prefix, n))
+    return found[min(found)] if found else current
+
+
+def vehicle_no(text):
+    """Номер борту «S» + 4 цифри або "". Кирилична «С» і малі літери теж приймаються."""
+    m = re.fullmatch(r"[SСsс]?(\d{4})", str(text or "").strip(), re.ASCII)
+    return "S" + m[1] if m else ""
+
+
+_FW_CACHE = {}
+
+
+def fw_info(path):
+    """Сведения о .bin с кэшем по дате/размеру (опрашивается интерфейсом каждую секунду). None, если файла нет."""
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime, st.st_size)
+        if key not in _FW_CACHE:
+            _FW_CACHE[key] = ec.fw_file_info(path)
+        return _FW_CACHE[key]
+    except OSError:
+        return None
+
+
+def list_firmwares(current, tool=""):
+    """.bin из папки Firmware (без вложенных), рядом с программой и в fw, без дублей по содержимому; текущий выбор всегда в списке."""
+    names = [current] if current else []
+    for sub in (FW_DIR, "", "fw"):
+        folder = os.path.join(BASE, sub)
+        if os.path.isdir(folder):
+            names += [os.path.join(sub, n) for n in sorted(os.listdir(folder)) if n.lower().endswith(".bin")]
+    out, seen = [], set()
+    for n in names:
+        info = fw_info(resolve(n))
+        if info is None and n != current or info and info["crc"] in seen:
+            continue
+        if info:
+            seen.add(info["crc"])
+        out.append(dict(info or {"hw": "", "version": "", "missing": True}, path=n, tool=tool_for(info["version"], tool) if info else tool))
+    return sorted(out, key=lambda x: (x["version"], x["hw"]), reverse=True)
 
 
 def now_s():
@@ -109,7 +206,8 @@ class DemoRunner:
 
     def run(self):
         fail_here = self.code == "RR" and self.attempt == 1
-        self.dev = {"uuid": f"4200350000000000{self.code}", "hw": "75_300_R2", "major": 6, "minor": 5}
+        major, minor = (int(x) for x in self.a.fw_version.split("."))
+        self.dev = {"uuid": f"4200350000000000{self.code}", "hw": self.a.fw_hw_name, "major": major, "minor": minor}
         for name in (QUICK_PLAN if self.a.quick else PLAN):
             if self.cancel.is_set():
                 self._step("Зупинено оператором", "FAIL", "серію перервано")
@@ -121,9 +219,9 @@ class DemoRunner:
                     time.sleep(0.5)
                 self.on_progress("")
                 if getattr(self.a, "fw", None):
-                    self._step(name, "PASS", "бутлоадер + прошивка 7.00 (демо)")
+                    self._step(name, "PASS", f"бутлоадер + прошивка {self.a.fw_version} (демо)")
                 else:
-                    self._step(name, "SKIP", "версія вже 7.00")
+                    self._step(name, "SKIP", f"версія вже {self.a.fw_version}")
                 continue
             time.sleep(1.0)
             if name == "Автовизначення R/L/flux":
@@ -146,7 +244,7 @@ class DemoRunner:
                 self._step(name, "PASS", "; ".join(f"{x['target']}→{x['erpm']} ({x['rpm']} об/хв), I мотора макс/сер "
                                                    f"{x['i_motor_max']}/{x['i_motor_avg']} А" for x in ts))
             else:
-                self._step(name, "PASS", "ok")
+                self._step(name, "PASS", f"app-конфіг відновлено, VESC ID {self.a.vesc_id}" if name == "Повернення застосунку" and not self.a.quick else "ok")
         return True
 
 
@@ -173,21 +271,39 @@ class Station:
         self.progress = ""
         self.attempt = 0
         self.sel = []
-        self.upd = {"checking": False, "checked": False, "ok": False, "latest": "", "available": False,
-                    "error": "", "notes": "", "applying": False, "message": "", "info": None}
         self.quick = False
+        self.vehicle = ""
+        self.swap = ""  # де цей ESC стояв раніше, якщо оператор підключив його на інше місце
         self.summary_csv = ""
         self.run_dir = ""
         self.log_lines = deque(maxlen=600)
+        self.upd = {"state": "", "latest": "", "available": False, "error": "", "notes": "", "pct": 0}  # state: "", checking, installing, restarting
+        self.upd_info = None
 
     # ---------- конфиг ----------
     def load_config(self):
-        if os.path.isfile(CONFIG_PATH):
+        path = conf_read_path(CONFIG_PATH)
+        if os.path.isfile(path):
             try:
-                with open(CONFIG_PATH, encoding="utf-8") as f:
-                    self.cfg.update(json.load(f))
+                with open(path, encoding="utf-8") as f:
+                    saved = json.load(f)
             except Exception:
-                pass
+                saved = {"fw_hw_name": self.cfg["fw_hw_name"]}
+            if "fw_hw_name" not in saved:  # настройки от версии под 6.05: переводим на 7.00, пороги и прочее сохраняем
+                for k in ("vesc_tool", "fw", "fw_version", "hw_name"):
+                    saved.pop(k, None)
+            self.cfg.update(saved)
+        self.sync_fw()
+
+    def sync_fw(self):
+        """Версия и плата берутся из выбранного .bin, VESC Tool - под эту версию; вручную заданная версия остаётся, только если файл её не раскрывает."""
+        for key in FILE_DIRS:
+            self.cfg[key] = locate(key, self.cfg[key])
+        info = fw_info(resolve(self.cfg["fw"]))
+        if info:
+            self.cfg["fw_version"] = info["version"] or self.cfg["fw_version"]
+            self.cfg["fw_hw_name"] = info["hw"] or self.cfg["fw_hw_name"]
+        self.cfg["vesc_tool"] = tool_for(self.cfg["fw_version"], self.cfg["vesc_tool"])
 
     def save_config(self, new):
         with self.lock:
@@ -205,27 +321,30 @@ class Station:
                 else:
                     v = str(v).strip()
                 self.cfg[k] = v
+            self.sync_fw()
+            os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
             with open(CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, ensure_ascii=False, indent=2)
 
     def load_units(self):
         try:
-            with open(UNITS_PATH, encoding="utf-8") as f:
+            with open(conf_read_path(UNITS_PATH), encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             return {}
 
     def save_units(self):
         try:
+            os.makedirs(os.path.dirname(UNITS_PATH), exist_ok=True)
             with open(UNITS_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.uuid_map, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
     def reset_units(self):
-        self.units = [{"code": c, "name": n, "side": s, "status": "pending", "steps": [], "uuid": "", "fw": "",
+        self.units = [{"code": c, "name": n, "vesc_id": esc_logs.VESC_IDS[c], "status": "pending", "steps": [], "uuid": "", "fw": "",
                        "motor": None, "hall_gaps": None, "test": "", "test_steps": None, "time": "", "report_dir": "", "error": ""}
-                      for c, n, s in UNITS]
+                      for c, n in UNITS]
 
     # ---------- журнал ----------
     def log(self, text):
@@ -242,43 +361,51 @@ class Station:
             except Exception:
                 poles = 0
             snap = {
-                "demo": self.demo, "cfg": self.cfg, "units": self.units, "current": self.current,
-                "phase": self.phase, "message": self.message, "warn": self.warn, "device": self.device,
+                "version": VERSION, "update": dict(self.upd, can=updater.FROZEN), "demo": self.demo, "cfg": self.cfg, "units": self.units, "current": self.current,
+                "phase": self.phase, "message": self.message, "warn": self.warn, "swap": self.swap if self.warn else "", "device": self.device,
                 "stage": self.stage, "progress": self.progress, "attempt": self.attempt,
-                "plan": QUICK_PLAN if self.quick else PLAN, "quick": self.quick, "poles": poles, "sel": self.sel, "summary_csv": self.summary_csv, "run_dir": self.run_dir,
+                "plan": QUICK_PLAN if self.quick else PLAN, "quick": self.quick, "vehicle": self.vehicle, "fw_target": fw_info(resolve(self.cfg["fw"])), "poles": poles, "sel": self.sel, "summary_csv": self.summary_csv, "run_dir": self.run_dir,
                 "log": list(self.log_lines)[-250:],
-                "version": updater.VERSION, "can_update": updater.FROZEN,
-                "update": {k: v for k, v in self.upd.items() if k != "info"},
             }
             return json.dumps(snap, ensure_ascii=False)  # внутри блокировки, чтобы данные не менялись при сериализации
 
-    # ---------- оновлення клієнта ----------
+    # ---------- обновление программы ----------
     def update_check(self):
         with self.lock:
-            if self.upd["checking"] or self.upd["applying"]:
+            if self.upd["state"]:
                 return
-            self.upd.update(checking=True, message="")
-
-        def work():
-            r = updater.check()
-            with self.lock:
-                self.upd.update(checking=False, checked=True, ok=r["ok"], latest=r["latest"], available=r["available"],
-                                error=r["error"], notes=r["notes"], info=r)
-        threading.Thread(target=work, daemon=True).start()
-
-    def update_apply(self):
-        """Повертає (ok, повідомлення). Під час серії не оновлюємо."""
+            self.upd["state"] = "checking"
+        info = updater.check(VERSION)
         with self.lock:
-            if self.phase not in ("idle", "finished"):
-                return False, "Оновлення неможливе під час серії"
-            info = self.upd.get("info")
-            if not info or not self.upd["available"]:
-                return False, "Немає доступного оновлення"
-            self.upd.update(applying=True, message="Завантаження оновлення…")
-        ok, msg = updater.download_and_swap(info)
+            self.upd_info = info
+            self.upd.update({k: info[k] for k in ("latest", "available", "error", "notes")}, state="")
+
+    def updating(self):
+        return self.upd["state"] in ("installing", "restarting")
+
+    def update_install(self):
+        """Возвращает текст ошибки или "" - тогда загрузка пошла, а после неё станция перезапустится."""
         with self.lock:
-            self.upd.update(applying=False, message=msg)
-        return ok, msg
+            if self.upd["state"]:
+                return "Зачекайте: перевірка або оновлення вже триває"
+            if self.phase not in ("idle", "finished") or LOAD and LOAD.busy():
+                return "Спочатку завершіть серію або тест на стенді"
+            if not self.upd["available"]:
+                return "Нової версії немає"
+            self.upd.update(state="installing", pct=0, error="")
+        threading.Thread(target=self._update_install, daemon=True).start()
+        return ""
+
+    def _update_install(self):
+        err = updater.install(self.upd_info, lambda pct: self.upd.update(pct=pct))
+        with self.lock:
+            self.upd.update(state="" if err else "restarting", error=err)
+        if not err:
+            time.sleep(2.5)  # страница успевает увидеть restarting
+            SERVER.shutdown()
+            SERVER.server_close()
+            updater.relaunch()
+            os._exit(0)
 
     # ---------- действия оператора ----------
     def post_action(self, name, data=None):
@@ -286,6 +413,7 @@ class Station:
             if name == "reset":
                 if self.phase == "finished":
                     self.phase, self.current, self.message, self.warn, self.sel = "idle", -1, "", "", []
+                    self.vehicle = ""
                     self.reset_units()
                 return True
             self.action, self.action_data = name, data or {}
@@ -306,10 +434,17 @@ class Station:
                         return act, data
 
     # ---------- запуск серии ----------
-    def start(self, codes, quick=False):
+    def start(self, codes, quick=False, vehicle=""):
         with self.lock:
             if self.phase not in ("idle", "finished"):
                 return "Серія вже триває"
+            if self.updating():
+                return UPDATING
+            if LOAD and LOAD.busy():
+                return "Зараз іде тест на навантажувальному стенді: дочекайтеся завершення"
+            number = vehicle_no(vehicle)
+            if not number:
+                return "Введіть номер борту: S і 4 цифри, наприклад S0123"
             err = self.check_files(quick)
             if err:
                 return err
@@ -319,11 +454,12 @@ class Station:
             self.reset_units()
             self.sel = selected
             self.quick = bool(quick)
+            self.vehicle = number
             self.attempt = 0
             self.log_lines.clear()
             self.summary_csv = ""
             self.message = self.warn = ""
-            self.run_dir = os.path.join(resolve(self.cfg["out"]), datetime.now().strftime("%Y%m%d_%H%M%S"))
+            self.run_dir = os.path.join(resolve(self.cfg["out"]), datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + number)
             self.cancel.clear()
             self.evt.clear()
             self.action = None
@@ -342,6 +478,13 @@ class Station:
                 return f"Не знайдено файл: {label}: {resolve(c[key])}"
         if not quick and c["fw_mode"] != "skip" and not os.path.isfile(resolve(c["fw"])):
             return f"Не знайдено файл прошивки: {resolve(c['fw'])} (вкажіть шлях у налаштуваннях або оберіть режим «не шити»)"
+        if not quick and c["fw_mode"] != "skip":
+            hw = fw_info(resolve(c["fw"]))["hw"]
+            if hw and not ec.hw_matches(c["hw_name"], hw):
+                return f"Прошивка {c['fw']} зібрана для плати {hw}, а дозволені лише {c['hw_name']}"
+        tool = tool_version(c["vesc_tool"])
+        if not quick and tool and tool < tuple(int(x) for x in c["fw_version"].split(".")):
+            return f"{os.path.basename(c['vesc_tool'])} старіший за прошивку {c['fw_version']}: оберіть новіший VESC Tool у налаштуваннях"
         return ""
 
     def sequence(self, selected):
@@ -366,7 +509,7 @@ class Station:
         if self.demo:
             time.sleep(1.0)
             code = self.units[idx]["code"]
-            return {"hw": self.cfg["hw_name"], "major": 6, "minor": 5, "uuid": f"4200350000000000{code}"}, ""
+            return {"hw": self.cfg["hw_name"].split(",")[0], "major": 6, "minor": 5, "uuid": f"4200350000000000{code}"}, ""
         try:
             port = ec.find_port(self.cfg["port"] or None, wait=8)
             v = ec.Vesc(port)
@@ -379,7 +522,7 @@ class Station:
             return None, f"ESC не знайдено або підключено кілька: {e}"
         if not info:
             return None, "ESC не відповідає. Перевірте живлення та кабель USB"
-        if self.cfg["hw_name"].upper() not in info["hw"].upper():
+        if not ec.hw_matches(self.cfg["hw_name"], info["hw"]):
             return None, f"Підключена плата {info['hw']}, а очікується {self.cfg['hw_name']}"
         info["port"] = port
         return info, ""
@@ -418,8 +561,9 @@ class Station:
                 continue
             other = [c for c, uid in self.uuid_map.items() if uid == info["uuid"] and c != u["code"]]
             if other and not ack_needed:
-                name = next(nm for c, nm, _ in UNITS if c == other[0])
+                name = next(nm for c, nm in UNITS if c == other[0])
                 with self.lock:
+                    self.swap = other[0]
                     self.warn = (f"Цей ESC (UUID {info['uuid'][-8:]}) раніше проходив як «{name}», "
                                  f"а зараз ви тестуєте «{u['name']}». Якщо ви підключили не той ESC, відключіть USB. "
                                  f"Якщо все вірно, поставте галочку підтвердження та натисніть «Старт» ще раз.")
@@ -435,14 +579,19 @@ class Station:
 
     def run_unit(self, idx, info):
         u, c = self.units[idx], self.cfg
-        need = (info["major"], info["minor"]) != tuple(int(x) for x in c["fw_version"].split("."))
+        need = (info["major"], info["minor"]) != tuple(int(x) for x in c["fw_version"].split(".")) \
+            or not ec.hw_matches(c["fw_hw_name"] or c["hw_name"], info["hw"])
         fw_arg = None
         if not self.quick and (c["fw_mode"] == "force" or (c["fw_mode"] == "auto" and need)):
             fw_arg = resolve(c["fw"])
         out_dir = os.path.join(self.run_dir, f"{u['code']}_try{self.attempt}")
         os.makedirs(out_dir, exist_ok=True)
-        argv = ["--vesc-tool", resolve(c["vesc_tool"]), "--mc-xml", resolve(c["mc_xml"]), "--app-xml", resolve(c["app_xml"]),
-                "--out", out_dir, "--yes", "--fw-version", c["fw_version"], "--hw-name", c["hw_name"],
+        # быстрый тест не шьёт, поэтому VESC Tool нужен под версию, которая уже стоит на ESC
+        tool = tool_for(f"{info['major']}.{info['minor']:02d}", c["vesc_tool"]) if self.quick else c["vesc_tool"]
+        self.log(f"VESC Tool: {tool}")
+        argv = ["--vesc-tool", resolve(tool), "--mc-xml", resolve(c["mc_xml"]), "--app-xml", resolve(c["app_xml"]),
+                "--out", out_dir, "--yes", "--vehicle", self.vehicle, "--vesc-id", str(u["vesc_id"]), "--fw-version", c["fw_version"], "--hw-name", c["hw_name"],
+                "--fw-hw-name", c["fw_hw_name"],
                 "--max-power-loss", str(c["max_power_loss"]), "--hall-current", str(c["hall_current"]),
                 "--test-mode", c["test_mode"], "--test-erpm", c["test_erpm"], "--hold", str(c["hold"]),
                 "--test-max-current", str(c["test_max_current"]), "--fet-temp-max", str(c["fet_temp_max"]),
@@ -473,7 +622,7 @@ class Station:
         runner = DemoRunner(args, u["code"], self.attempt, **hooks) if self.demo else ec.Runner(args, **hooks)
         with self.lock:
             self.runner, self.phase, u["status"] = runner, "running", "running"
-            self.log(f"Запуск: {'ШВИДКИЙ ТЕСТ (без прошивки та налаштувань)' if self.quick else 'прошивка ' + ('буде залита' if fw_arg else 'не потрібна')}")
+            self.log(f"Борт {self.vehicle}, запуск: {'ШВИДКИЙ ТЕСТ (без прошивки та налаштувань)' if self.quick else 'прошивка ' + ('буде залита' if fw_arg else 'не потрібна')}")
         try:
             ok = runner.run()
         except Exception as e:
@@ -522,28 +671,28 @@ class Station:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.writer(f, delimiter=";")
-                    w.writerow(["Комплект", "Результат", "UUID", "Прошивка", "R, мОм", "L, мкГн",
+                    w.writerow(["Борт", "Комплект", "Результат", "UUID", "Прошивка", "R, мОм", "L, мкГн",
                                 "flux, мВб", "Холл, проміжки град", "Тест", "Помилка", "Час"])
                     for u in self.units:
                         m = u["motor"] or {}
-                        w.writerow([u["name"], u["status"], u["uuid"], u["fw"], m.get("R_mohm", ""),
+                        w.writerow([self.vehicle, u["name"], u["status"], u["uuid"], u["fw"], m.get("R_mohm", ""),
                                     m.get("L_uH", ""), m.get("flux_mWb", ""),
                                     " ".join(str(x) for x in (u["hall_gaps"] or [])), u["test"], u["error"], u["time"]])
                 self.summary_csv = path
                 with open(os.path.join(os.path.dirname(path), "station_currents.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.writer(f, delimiter=";")
-                    w.writerow(["Комплект", "Результат", "Ступінь", "ерпм", "об/хв", "I мотора макс, А", "I мотора сер, А",
+                    w.writerow(["Борт", "Комплект", "Результат", "Ступінь", "ерпм", "об/хв", "I мотора макс, А", "I мотора сер, А",
                                 "I батареї макс, А", "I батареї сер, А"])
                     for u in self.units:
                         for t in (u.get("test_steps") or []):
-                            w.writerow([u["name"], u["status"], t["target"], t["erpm"], t["rpm"], t["i_motor_max"],
+                            w.writerow([self.vehicle, u["name"], u["status"], t["target"], t["erpm"], t["rpm"], t["i_motor_max"],
                                         t["i_motor_avg"], t["i_in_max"], t["i_in_avg"]])
             except Exception as e:
                 self.log(f"Не вдалося записати CSV: {e!r}")
             self.save_units()
 
-    def open_reports(self):
-        folder = self.run_dir or resolve(self.cfg["out"])
+    def open_reports(self, folder=None):
+        folder = folder or self.run_dir or resolve(self.cfg["out"])
         os.makedirs(folder, exist_ok=True)
         try:
             if sys.platform.startswith("win"):
@@ -556,7 +705,19 @@ class Station:
             pass
 
 
+# Тема спільна для всіх сторінок: вибір зберігає браузер, відкриті вкладки перемикаються разом
+THEME_JS = """(()=>{
+const q=matchMedia("(prefers-color-scheme:dark)"), ok=["light","dark"];
+window.getTheme=()=>{let t="";try{t=localStorage.getItem("theme");}catch(e){} return ok.includes(t)?t:"auto";};
+const apply=t=>{document.documentElement.dataset.theme=t==="auto"?(q.matches?"dark":"light"):t;};
+window.setTheme=t=>{try{localStorage.setItem("theme",t);}catch(e){} apply(t);};
+q.addEventListener("change",()=>apply(getTheme())); addEventListener("storage",()=>apply(getTheme()));
+apply(getTheme());
+})();"""
+
 STATION = None
+LOAD = None
+SERVER = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -574,13 +735,85 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _page(self, path):
+        try:
+            with open(path, "rb") as f:
+                self._send(200, f.read(), "text/html; charset=utf-8")
+        except OSError:
+            self._send(500, f"{os.path.basename(path)} не знайдено поруч зі скриптом", "text/plain; charset=utf-8")
+
+    def _logs(self, url):
+        """Історія тестів: лише читання папки звітів."""
+        root, q = resolve(STATION.cfg["out"]), {k: v[0] for k, v in parse_qs(url.query).items()}
+        if url.path == "/api/logs":
+            return self._send(200, json.dumps({"root": root, "runs": esc_logs.list_runs(root)}, ensure_ascii=False))
+        if url.path == "/api/log":
+            d = esc_logs.run_detail(root, q.get("id"))
+            return self._send(200 if d else 404, json.dumps(d, ensure_ascii=False))
+        data = esc_logs.run_file(root, q.get("id"), q.get("name"))
+        self._send(404 if data is None else 200, data or b"", "text/plain; charset=utf-8")
+
+    def _load_get(self, url):
+        """Навантажувальний стенд: стан і результати."""
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        veh, js = vehicle_no(q.get("vehicle")), lambda d: self._send(200, json.dumps(d, ensure_ascii=False))
+        if url.path == "/api/load/state":
+            return js(LOAD.state())
+        if url.path == "/api/load/vehicles":
+            return js(LOAD.vehicles())
+        if veh and url.path == "/api/load/board":
+            b = LOAD.board(veh)
+            return js({k: v for k, v in b.items() if k not in ("raw_units", "good")})
+        if veh and url.path == "/api/load/run":
+            d = esc_load.run_detail(LOAD.root, veh, q.get("id"))
+            return js(d) if d else self._send(404, "null")
+        if veh and url.path == "/api/load/csv":
+            return self._send(200, LOAD.csv(veh), "text/csv; charset=utf-8",
+                              {"Content-Disposition": f'attachment; filename="load_{veh}.csv"'})
+        self._send(404, "null")
+
+    def _load_post(self, data):
+        cmd, err = self.path.rsplit("/", 1)[-1], ""
+        if cmd in ("identify", "start", "vesc_id") and STATION.updating():
+            err = UPDATING
+        elif cmd == "identify":
+            err = LOAD.identify(vehicle_no(data.get("vehicle")))
+        elif cmd == "start":
+            err = LOAD.start(data.get("place"), data.get("swap"), data.get("ack"))
+        elif cmd == "resume":
+            err = LOAD.resume()
+        elif cmd == "vesc_id":
+            err = LOAD.write_id(data.get("place"))
+        elif cmd == "stop":
+            LOAD.stop()
+        elif cmd == "config":
+            err = LOAD.save_config(data)
+        elif cmd == "open":
+            STATION.open_reports(LOAD.root)
+        else:
+            return self._send(404, "{}")
+        self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
+
     def do_GET(self):
+        url = urlsplit(self.path)
         if self.path in ("/", "/index.html"):
+            self._page(UI_PATH)
+        elif url.path == "/wiring.js":
             try:
-                with open(UI_PATH, "rb") as f:
-                    self._send(200, f.read(), "text/html; charset=utf-8")
+                with open(WIRING_JS_PATH, "rb") as f:
+                    self._send(200, f.read(), "text/javascript; charset=utf-8")
             except OSError:
-                self._send(500, "station_ui.html не знайдено поруч зі скриптом", "text/plain; charset=utf-8")
+                self._send(404, "", "text/javascript; charset=utf-8")
+        elif url.path == "/theme.js":
+            self._send(200, THEME_JS, "text/javascript; charset=utf-8")
+        elif url.path == "/logs":
+            self._page(LOGS_UI_PATH)
+        elif url.path == "/load":
+            self._page(LOAD_UI_PATH)
+        elif url.path.startswith("/api/load/"):
+            self._load_get(url)
+        elif url.path in ("/api/logs", "/api/log", "/api/logfile"):
+            self._logs(url)
         elif self.path.startswith("/api/state"):
             self._send(200, STATION.snapshot())
         elif self.path == "/api/ports":
@@ -592,6 +825,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 ports = []
             self._send(200, json.dumps(ports, ensure_ascii=False))
+        elif self.path == "/api/firmwares":
+            self._send(200, json.dumps(list_firmwares(STATION.cfg["fw"], STATION.cfg["vesc_tool"]), ensure_ascii=False))
         elif self.path.startswith("/api/csv"):
             p = STATION.summary_csv
             if p and os.path.isfile(p):
@@ -610,25 +845,30 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             data = {}
         st = STATION
-        if self.path == "/api/config":
+        if self.path.startswith("/api/load/"):
+            self._load_post(data)
+        elif self.path == "/api/config":
             if st.phase in ("idle", "finished"):
                 st.save_config(data)
                 self._send(200, json.dumps({"ok": True}))
             else:
                 self._send(200, json.dumps({"ok": False, "error": "Налаштування не можна змінювати під час серії"}))
         elif self.path == "/api/start":
-            err = st.start(data.get("units") or [], data.get("quick", False))
+            err = st.start(data.get("units") or [], data.get("quick", False), data.get("vehicle", ""))
             self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
         elif self.path == "/api/action":
             self._send(200, json.dumps({"ok": st.post_action(data.get("action", ""), data)}))
+        elif self.path == "/api/log_open":
+            path = esc_logs.find_report(resolve(st.cfg["out"]), data.get("id"))
+            if path:
+                st.open_reports(os.path.dirname(path))
+            self._send(200, json.dumps({"ok": bool(path)}))
         elif self.path == "/api/update_check":
             st.update_check()
             self._send(200, json.dumps({"ok": True}))
-        elif self.path == "/api/update_apply":
-            ok, msg = st.update_apply()
-            self._send(200, json.dumps({"ok": ok, "message": msg}, ensure_ascii=False))
-            if ok:
-                threading.Timer(0.8, restart_after_update).start()
+        elif self.path == "/api/update_install":
+            err = st.update_install()
+            self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
         elif self.path == "/api/open_reports":
             st.open_reports()
             self._send(200, json.dumps({"ok": True}))
@@ -636,29 +876,26 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "{}")
 
 
-SERVER = None
-
-
-def restart_after_update():
-    """Новий exe вже на місці: закриваємо сервер (звільняємо порт), запускаємо нову копію й виходимо."""
-    try:
-        if SERVER is not None:
-            SERVER.shutdown()
-            SERVER.server_close()
-    except Exception:
-        pass
-    updater.relaunch(["--no-browser"])
-    os._exit(0)
+def port_busy(port, e):
+    print(f"\nПОМИЛКА: порт {port} зайнятий ({e}).\n"
+          f"Швидше за все, вже запущена стара копія станції (можливо, демо).\n"
+          f"Закрийте її вікно cmd або виконайте:  taskkill /F /IM esc_station.exe\n"
+          f"Або запустіть на іншому порту:  esc_station.exe --http-port {port + 1}")
+    sys.exit(1)
 
 
 def main():
-    global STATION, SERVER
+    global STATION, LOAD, SERVER
     ap = argparse.ArgumentParser(description="Станція прошивки та тесту ESC (4 комплекти)")
     ap.add_argument("--demo", action="store_true", help="демо без заліза")
     ap.add_argument("--http-port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args()
+    seed_files()
     STATION = Station(demo=a.demo)
+    LOAD = esc_load.LoadStand(STATION, resolve, tool_for, LOAD_CONFIG_PATH)
     class Server(ThreadingHTTPServer):
         allow_reuse_address = False  # на Windows SO_REUSEADDR позволяет второй копии занять тот же порт — и браузер попадает в старую
         daemon_threads = True
@@ -669,25 +906,32 @@ def main():
                 self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             super().server_bind()
 
-    try:
-        srv = Server(("127.0.0.1", a.http_port), Handler)
-    except OSError as e:
-        print(f"\nПОМИЛКА: порт {a.http_port} зайнятий ({e}).\n"
-              f"Швидше за все, вже запущена стара копія станції (можливо, демо).\n"
-              f"Закрийте її вікно cmd або виконайте:  taskkill /F /IM python.exe\n"
-              f"Або запустіть на іншому порту:  python esc_station.py --http-port {a.http_port + 1}")
-        sys.exit(1)
+    for left in range(20 if a.after_update else 0, -1, -1):  # после обновления старая копия освобождает порт не сразу
+        try:
+            srv = Server(("127.0.0.1", a.http_port), Handler)
+            break
+        except OSError as e:
+            if left:
+                time.sleep(1)
+                continue
+            port_busy(a.http_port, e)
     SERVER = srv
-    updater.cleanup_old()
+    updater.cleanup()
+    threading.Thread(target=STATION.update_check, daemon=True).start()
     url = f"http://127.0.0.1:{a.http_port}/"
-    threading.Timer(1.5, STATION.update_check).start()  # перевірка оновлень при кожному запуску (у фоні, без блокування)
-    print(f"Станцію запущено: {url}  (версія {updater.VERSION}; закрити: Ctrl+C){'  [ДЕМО]' if a.demo else ''}")
+    print(f"Станція ESC {VERSION} запущена: {url}  (закрити: Ctrl+C){'  [ДЕМО]' if a.demo else ''}")
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
+        time.sleep(60)  # сервер остановлен обновлением: процесс завершит _update_install
     except KeyboardInterrupt:
         STATION.cancel.set()
+        LOAD.stop()
+        for _ in range(300):  # дати стенду зняти тягу й повернути PPM
+            if not LOAD.busy():
+                break
+            time.sleep(0.1)
         print("\nЗупинено")
 
 
