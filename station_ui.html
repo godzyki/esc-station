@@ -174,7 +174,7 @@ function panelIdle(){
   <div class="small muted" id="vehh">Рівно 4 цифри. Під цим номером прогони зберігаються в історії та звітах.</div>
   ${fwHtml()}
   <h3>Схема підключення дротів мотора</h3>${wiringBoth()}
-  <div class="small muted">Програмний реверс не використовується: напрямок правих моторів задають переставлені жовтий і зелений дроти.</div>
+  <div class="small muted">Програмний реверс не використовується: на правій стороні жовтий і зелений з’єднуються навхрест.</div>
   <h3>Які комплекти перевіряти</h3>
   ${S.units.map(u=>`<label class="chk"><input type="checkbox" data-sel="${u.code}" ${selected.includes(u.code)?"checked":""}><div><b>${esc(u.name)}</b> <span class="muted small">· VESC ID ${u.vesc_id}</span></div></label>`).join("")}
   <div class="kv"><div><b>Тест</b>${esc(S.cfg.test_mode==="rpm"?"за швидкістю":"за шпаруватістю")}, ${esc(S.cfg.test_erpm)} ерпм</div><div><b>Плата</b>${esc(S.cfg.fw_hw_name||S.cfg.hw_name)}</div></div>
