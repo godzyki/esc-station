@@ -53,6 +53,7 @@ jobs:
           s = json.load(open("state.json", encoding="utf-8"))
           assert s["version"] == sys.argv[1], s["version"]
           assert (s["fw_target"]["hw"], s["fw_target"]["version"]) == ("75_300_R2", "7.00"), s["fw_target"]
+          assert os.path.isfile("Conf/station_config.json") and os.path.isdir("reports")
           assert os.path.isfile(s["cfg"]["mc_xml"]) and os.path.isfile(s["cfg"]["app_xml"])
           print("ok", s["version"])
           PY

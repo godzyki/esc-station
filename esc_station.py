@@ -36,7 +36,7 @@ import esc_load
 import esc_logs
 import updater
 
-VERSION = "1.15.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.0
+VERSION = "1.15.1"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.1
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
@@ -76,16 +76,16 @@ DEFAULT_CONFIG = {
     "hw_name": "75_300_R2,Flipsky_75",  # допустимые платы: варианты прошивки одного и того же железа
     "fw_hw_name": "75_300_R2",  # плата после прошивки; эти два поля станция берёт из выбранного .bin
     "fw_version": "7.00",
-    "fw_mode": "force",           # force: всегда шить (бутлоадер + прошивка); auto: только если версия не совпала; skip: не шить
+    "fw_mode": "auto",           # force: всегда шить (бутлоадер + прошивка); auto: только если версия не совпала; skip: не шить
     "flash_bootloader": True,
     "max_power_loss": 20.0,
     "hall_current": 25.0,
     "test_mode": "rpm",
     "test_erpm": "4000,8000,16000",
     "hold": 4.0,
-    "test_max_current": 40.0,
+    "test_max_current": 70.0,
     "fet_temp_max": 70.0,
-    "vin_min": 44.0,
+    "vin_min": 41.0,
     "vin_max": 58.4,
 }
 UPDATING = "Встановлюється оновлення станції: зачекайте перезапуску"
@@ -110,6 +110,41 @@ def seed_files():
                 shutil.copytree(src, dst)
             except OSError as e:
                 print(f"Не вдалося створити папку {dst}: {e}")
+
+
+def first_run():
+    """Первый запуск: базовые настройки в Conf и пустая папка отчётов, чтобы всё было на месте сразу."""
+    try:
+        if not os.path.isfile(conf_read_path(CONFIG_PATH)):
+            STATION.save_config({})
+        os.makedirs(resolve(STATION.cfg["out"]), exist_ok=True)
+    except OSError as e:
+        print(f"Не вдалося створити папки поруч із програмою: {e}")
+
+
+def pick_tool():
+    """Стандартное окно Windows «Открыть файл». Возвращает путь или "" при отмене."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class OFN(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("owner", w.HWND), ("inst", w.HINSTANCE), ("filter", w.LPCWSTR), ("cust", w.LPWSTR), ("ncust", w.DWORD),
+                    ("ifilter", w.DWORD), ("file", w.LPWSTR), ("nfile", w.DWORD), ("ftitle", w.LPWSTR), ("nftitle", w.DWORD), ("dir", w.LPCWSTR),
+                    ("title", w.LPCWSTR), ("flags", w.DWORD), ("off", w.WORD), ("ext", w.WORD), ("defext", w.LPCWSTR), ("data", w.LPARAM),
+                    ("hook", ctypes.c_void_p), ("tmpl", w.LPCWSTR), ("res", ctypes.c_void_p), ("dres", w.DWORD), ("flagsex", w.DWORD)]
+
+    ctypes.windll.ole32.CoInitialize(None)
+    try:
+        fg = ctypes.windll.user32.GetForegroundWindow
+        fg.restype = w.HWND
+        buf = ctypes.create_unicode_buffer(2048)
+        o = OFN(size=ctypes.sizeof(OFN), owner=fg(), filter="VESC Tool (*.exe)\0*.exe\0", file=ctypes.cast(buf, w.LPWSTR), nfile=2048,
+                title="Оберіть файл VESC Tool", flags=0x00081808)  # EXPLORER | FILEMUSTEXIST | PATHMUSTEXIST | NOCHANGEDIR
+        ask = ctypes.windll.comdlg32.GetOpenFileNameW
+        ask.argtypes = [ctypes.POINTER(OFN)]
+        return buf.value if ask(ctypes.byref(o)) else ""
+    finally:
+        ctypes.windll.ole32.CoUninitialize()
 
 
 def locate(key, value):
@@ -145,7 +180,8 @@ def tool_for(version, current=""):
     if tool_version(current) == need and os.path.isfile(resolve(current)):
         return current
     found = {}
-    for folder, prefix in ((os.path.join(BASE, VT_DIR), VT_DIR), (BASE, ""), (TOOL_DIR, TOOL_DIR)):
+    beside = os.path.dirname(current)  # папка, которую указал пользователь: там могут лежать и другие версии
+    for folder, prefix in ((resolve(beside), beside), (os.path.join(BASE, VT_DIR), VT_DIR), (BASE, ""), (TOOL_DIR, TOOL_DIR)):
         for n in (os.listdir(folder) if os.path.isdir(folder) else []):
             v = tool_version(n)
             if v and v >= need:
@@ -367,13 +403,35 @@ class Station:
             except Exception:
                 poles = 0
             snap = {
-                "version": VERSION, "update": dict(self.upd, can=updater.FROZEN), "demo": self.demo, "cfg": self.cfg, "units": self.units, "current": self.current,
+                "version": VERSION, "update": dict(self.upd, can=updater.FROZEN), "need_tool": not self.demo and not os.path.isfile(resolve(self.cfg["vesc_tool"])), "demo": self.demo, "cfg": self.cfg, "units": self.units, "current": self.current,
                 "phase": self.phase, "message": self.message, "warn": self.warn, "swap": self.swap if self.warn else "", "device": self.device,
                 "stage": self.stage, "progress": self.progress, "attempt": self.attempt,
                 "plan": QUICK_PLAN if self.quick else PLAN, "quick": self.quick, "vehicle": self.vehicle, "fw_target": fw_info(resolve(self.cfg["fw"])), "poles": poles, "sel": self.sel, "summary_csv": self.summary_csv, "run_dir": self.run_dir,
                 "log": list(self.log_lines)[-250:],
             }
             return json.dumps(snap, ensure_ascii=False)  # внутри блокировки, чтобы данные не менялись при сериализации
+
+    def set_tool(self, path):
+        """Путь к VESC Tool из вопроса при первом запуске: файл или папка с vesc_tool_X.XX.exe. Возвращает ошибку или ""."""
+        path = str(path or "").strip().strip('"')
+        need = self.cfg["fw_version"]
+        if os.path.isdir(resolve(path)) and path:
+            path = tool_for(need, os.path.join(path, f"vesc_tool_{need}.exe"))
+        full = os.path.abspath(resolve(path)) if path else ""
+        if not os.path.isfile(full) or not full.lower().endswith(".exe"):
+            return f"Файл не знайдено. Вкажіть vesc_tool_{need}.exe або папку, де він лежить"
+        if os.path.normcase(full) == os.path.normcase(os.path.abspath(sys.executable)):
+            return "Це сама станція, а потрібен VESC Tool"
+        v = tool_version(full)
+        if v and v < tuple(int(x) for x in need.split(".")):
+            return f"{os.path.basename(full)} старіший за прошивку {need}: потрібна версія {need} або новіша"
+        with self.lock:
+            if self.phase not in ("idle", "finished"):
+                return "Налаштування не можна змінювати під час серії"
+            if os.path.normcase(full).startswith(os.path.normcase(BASE + os.sep)):
+                full = os.path.relpath(full, BASE)
+            self.save_config({"vesc_tool": full})
+        return ""
 
     # ---------- обновление программы ----------
     def update_check(self):
@@ -869,6 +927,11 @@ class Handler(BaseHTTPRequestHandler):
             if path:
                 st.open_reports(os.path.dirname(path))
             self._send(200, json.dumps({"ok": bool(path)}))
+        elif self.path == "/api/tool_pick":
+            self._send(200, json.dumps({"path": pick_tool()}, ensure_ascii=False))
+        elif self.path == "/api/tool_set":
+            err = st.set_tool(data.get("path"))
+            self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
         elif self.path == "/api/update_check":
             st.update_check()
             self._send(200, json.dumps({"ok": True}))
@@ -901,6 +964,7 @@ def main():
     a = ap.parse_args()
     seed_files()
     STATION = Station(demo=a.demo)
+    first_run()
     LOAD = esc_load.LoadStand(STATION, resolve, tool_for, LOAD_CONFIG_PATH)
     class Server(ThreadingHTTPServer):
         allow_reuse_address = False  # на Windows SO_REUSEADDR позволяет второй копии занять тот же порт — и браузер попадает в старую

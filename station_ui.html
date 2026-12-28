@@ -105,6 +105,14 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
   <div class="btns"><button class="primary" id="sSave">Зберегти</button><button id="sCancel">Закрити</button></div>
 </div></div>
 
+<div class="modal" id="toolm"><div class="card">
+  <h2>Де лежить VESC Tool?</h2>
+  <div class="small muted">Станція працює через VESC Tool, у комплекті його немає. Потрібна версія <b id="tver"></b> або новіша. Решта вже налаштована: прошивки, пресети, базові налаштування й папка звітів.</div>
+  <div style="margin-top:12px"><label for="tpath">Файл vesc_tool_….exe або папка, де він лежить</label><input type="text" id="tpath" style="width:100%;box-sizing:border-box;margin-top:4px"></div>
+  <div class="err" id="terr"></div>
+  <div class="btns"><button id="tPick">Вибрати файл…</button><button class="primary" id="tSave">Зберегти</button><button id="tLater">Пізніше</button></div>
+</div></div>
+
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -268,7 +276,9 @@ async function installUpd(){
   for(;;){ await new Promise(r=>setTimeout(r,700));
     try{ const s=await (await fetch("/api/state")).json(); if(s.version!==from){location.reload();return;} S=s;render(); if(!s.update.state){alert(s.update.error);return;} }catch(e){} }
 }
+let toolLater=false;
 function render(){
+  $("toolm").classList.toggle("on",!!S.need_tool&&!toolLater&&S.phase==="idle"); $("tver").textContent=S.cfg.fw_version;
   renderUpd();
   $("demo").style.display=S.demo?"":"none";
   $("hsub").textContent=`${S.cfg.fw_hw_name||S.cfg.hw_name} · fw ${S.cfg.fw_version} · станція ${S.version}${S.vehicle?` · борт ${S.vehicle}`:""}`;
@@ -335,6 +345,10 @@ async function openSettings(){
   if(fs&&fv){fs.onchange=sync; sync();}
   $("serr").textContent=""; $("modal").classList.add("on");
 }
+$("tPick").onclick=async()=>{ $("tPick").disabled=true; $("terr").textContent="Вікно вибору файлу відкрито. Якщо його не видно, гляньте на панель завдань.";
+  try{ const r=await post("/api/tool_pick"); if(r.path)$("tpath").value=r.path; $("terr").textContent=""; }catch(e){ $("terr").textContent="Вікно вибору не відкрилося: впишіть шлях вручну"; } $("tPick").disabled=false; };
+$("tSave").onclick=async()=>{ const r=await post("/api/tool_set",{path:$("tpath").value}); $("terr").textContent=r.error||""; poll1(); };
+$("tLater").onclick=()=>{toolLater=true;poll1();};
 $("btnUpd").onclick=$("uIns").onclick=installUpd; $("uChk").onclick=()=>post("/api/update_check").then(poll1);
 $("btnSet").onclick=()=>{ if(!S)return; if(!["idle","finished"].includes(S.phase)){alert("Налаштування можна змінювати лише поза серією");return;} openSettings(); };
 $("sCancel").onclick=()=>$("modal").classList.remove("on");
