@@ -218,7 +218,7 @@ function drawDet(){const e=$("det"),r=B.runs.find(x=>x.id===openId);if(!e||!r)re
   if(R.telemetry.length>2)charts($("dc"),R.telemetry,16,false);}
 
 // ---------- налаштування ----------
-const F=[["speeds","Ступені, % від максимальних обертів"],["warmup","Прогрів перед вимірюванням, с"],["step_time","Час ступеня, с"],["measure_time","Вимірювання в кінці ступеня, с"],["ramp","Швидкість зміни duty, за секунду"],["max_current","Аварійна межа струму мотора, А"],["max_erpm","Максимальні оберти (100 %), ерпм"],["min_load_current","Навантаження є, якщо струм мотора не менший, А"],["fet_temp_max","Межа температури ключів, °C"],["vin_min","Батарея мінімум, В"],["vin_max","Батарея максимум, В"],["min_gain","Мінімальний виграш для перестановки, %"]];
+const F=[["speeds","Ступені, % від максимальних обертів"],["warmup","Прогрів перед вимірюванням, с"],["step_time","Час ступеня, с"],["measure_time","Вимірювання в кінці ступеня, с"],["ramp","Швидкість зміни duty, за секунду"],["max_current","Аварійна межа струму мотора, А"],["max_erpm","Максимальні оберти (100 %), ерпм"],["hall_current","Струм калібрування Холлів, А"],["min_load_current","Навантаження є, якщо струм мотора не менший, А"],["fet_temp_max","Межа температури ключів, °C"],["vin_min","Батарея мінімум, В"],["vin_max","Батарея максимум, В"],["min_gain","Мінімальний виграш для перестановки, %"]];
 function drawForm(){$("frm").innerHTML=F.map(([k,l])=>`<label>${l}<input type="text" id="c_${k}" value="${esc(S.cfg[k])}"></label>`).join("");}
 $("bSave").onclick=async()=>{const r=await post("config",Object.fromEntries(F.map(([k])=>[k,$("c_"+k).value])));$("smsg").textContent=r.ok?"Збережено":r.error;$("smsg").style.color=r.ok?"var(--ok)":"var(--bad)";if(r.ok){await poll1();drawForm();loadBoard();}};
 
