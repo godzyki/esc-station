@@ -37,7 +37,7 @@ import esc_load
 import esc_logs
 import updater
 
-VERSION = "1.17.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
+VERSION = "1.18.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
@@ -90,6 +90,7 @@ DEFAULT_CONFIG = {
     "vin_min": 41.0,
     "vin_max": 58.4,
 }
+NEED_UPDATE = "Спочатку оновіть станцію: кнопка «Оновити» на головній сторінці"
 UPDATING = "Встановлюється оновлення станції: зачекайте перезапуску"
 NUM_KEYS = {"max_power_loss", "hall_current", "hold", "test_max_current", "fet_temp_max", "vin_min", "vin_max"}
 BOOL_KEYS = {"flash_bootloader"}
@@ -305,6 +306,7 @@ class Station:
         self.cfg = dict(DEFAULT_CONFIG)
         self.load_config()
         self.expect = ""
+        self._held = (-9.0, [])
         self.uuid_map = self.load_units()
         self.reset_units()
         self.phase = "idle"
@@ -400,13 +402,14 @@ class Station:
 
     # ---------- снимок для интерфейса ----------
     def snapshot(self):
+        held = self.held(False)
         with self.lock:
             try:
                 poles = int(ec.read_flat_xml(resolve(self.cfg["mc_xml"])).get("si_motor_poles", 2))
             except Exception:
                 poles = 0
             snap = {
-                "version": VERSION, "update": dict(self.upd, can=updater.FROZEN), "need_tool": not self.demo and not os.path.isfile(resolve(self.cfg["vesc_tool"])), "demo": self.demo, "cfg": self.cfg, "units": self.units, "current": self.current,
+                "version": VERSION, "update": dict(self.upd, can=updater.FROZEN, held=held), "need_tool": not self.demo and not os.path.isfile(resolve(self.cfg["vesc_tool"])), "demo": self.demo, "cfg": self.cfg, "units": self.units, "current": self.current,
                 "phase": self.phase, "message": self.message, "warn": self.warn, "swap": self.swap if self.warn else "", "device": self.device,
                 "stage": self.stage, "progress": self.progress, "attempt": self.attempt,
                 "plan": QUICK_PLAN if self.quick else PLAN, "quick": self.quick, "vehicle": self.vehicle, "fw_target": fw_info(resolve(self.cfg["fw"])), "poles": poles, "sel": self.sel, "summary_csv": self.summary_csv, "run_dir": self.run_dir,
@@ -446,6 +449,23 @@ class Station:
         with self.lock:
             self.upd_info = info
             self.upd.update({k: info[k] for k in ("latest", "available", "error", "notes")}, state="")
+
+    def update_loop(self):
+        while True:  # станция может работать сутками: новая версия не должна ждать перезапуска
+            self.update_check()
+            time.sleep(3600)
+
+    def held(self, fresh=True):
+        """Новая версия блокирует работу. None - не блокирует, иначе борта с незавершённым тестом на стенде: их можно закончить."""
+        if not (self.upd["available"] and updater.FROZEN and LOAD):
+            return None
+        if fresh or time.monotonic() - self._held[0] > 2:  # страницы опрашивают состояние каждую секунду
+            self._held = (time.monotonic(), sorted({x["vehicle"] for x in LOAD.unfinished()}))
+        return self._held[1]
+
+    def held_for(self, vehicle):
+        h = self.held()
+        return h is not None and vehicle not in h
 
     def updating(self):
         return self.upd["state"] in ("installing", "restarting")
@@ -886,7 +906,7 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         veh, js = vehicle_no(q.get("vehicle")), lambda d: self._send(200, json.dumps(d, ensure_ascii=False))
         if url.path == "/api/load/state":
-            return js(LOAD.state())
+            return js(dict(LOAD.state(), held=STATION.held(False), latest=STATION.upd["latest"]))
         if url.path == "/api/load/unfinished":
             s = STATION.series()
             busy = STATION.phase not in ("idle", "finished") or LOAD.phase not in ("idle", "ready")
@@ -908,6 +928,9 @@ class Handler(BaseHTTPRequestHandler):
         cmd, err = self.path.rsplit("/", 1)[-1], ""
         if cmd in ("identify", "start", "vesc_id", "setup", "rearrange", "proceed", "restart") and STATION.updating():
             err = UPDATING
+        elif cmd in ("identify", "rearrange", "restart", "start", "vesc_id", "setup") and STATION.held_for(
+                "" if cmd == "restart" else vehicle_no(data.get("vehicle")) if cmd in ("identify", "rearrange") else LOAD.vehicle):
+            err = NEED_UPDATE
         elif cmd == "identify":
             err = LOAD.identify(vehicle_no(data.get("vehicle")))
         elif cmd == "start":
@@ -994,13 +1017,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, json.dumps({"ok": False, "error": "Налаштування не можна змінювати під час серії"}))
         elif self.path == "/api/start":
-            err = st.start(data.get("units") or [], data.get("quick", False), data.get("vehicle", ""))
+            err = NEED_UPDATE if st.held_for(vehicle_no(data.get("vehicle"))) else st.start(data.get("units") or [], data.get("quick", False), data.get("vehicle", ""))
             self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
         elif self.path == "/api/series":
             err = ""
             if data.get("drop"):
                 if st.phase in ("idle", "finished"):
                     st.drop_series()
+            elif data.get("fresh") and st.held() is not None:
+                err = NEED_UPDATE
             else:
                 err = st.resume_series(bool(data.get("fresh")))
             self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
@@ -1071,7 +1096,7 @@ def main():
             port_busy(a.http_port, e)
     SERVER = srv
     updater.cleanup()
-    threading.Thread(target=STATION.update_check, daemon=True).start()
+    threading.Thread(target=STATION.update_loop, daemon=True).start()
     url = f"http://127.0.0.1:{a.http_port}/"
     print(f"Станція ESC {VERSION} запущена: {url}  (закрити: Ctrl+C){'  [ДЕМО]' if a.demo else ''}")
     if not a.no_browser:

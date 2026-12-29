@@ -188,6 +188,18 @@ function panelHome(){
   ${(unf||[]).map((x,i)=>{const [t,d,f]=unfText(x);return `<div class="banner warn"><b>${esc(t)}</b><div class="d">${esc(d)} <span class="small">${esc(x.time.slice(0,16))}</span></div><div class="btns"><button class="primary" data-go="${i}">Продовжити</button>${f?`<button data-new="${i}">${f}</button>`:""}${x.kind==="series"?`<button data-drop="${i}">Прибрати</button>`:""}</div></div>`;}).join("")}
   <div class="hgrid">${card("hCal","Калібрувати","Прошивка, налаштування й калібрування чотирьох моторів. Без ланцюга, з цього починається новий борт.")}${card("hLoad","Тестувати під навантаженням","Стенд із ланцюгом: порівняння моторів, розставлення і підсумок борту. Після калібрування.")}${card("hLogs","Переглянути звіти","Історія прогонів, графіки й таблиці за номером борту.")}</div>`;
 }
+// нова версія: до оновлення можна лише закінчити перерване
+const HELD=()=>S.update.held;
+const mustUpd=()=>!!HELD()&&(home||S.phase==="idle")&&["idle","finished"].includes(S.phase)&&(home||!HELD().includes("S"+vehicle));
+function panelUpdate(){
+  const u=S.update, list=unf||[], busy=u.state==="installing"||u.state==="restarting";
+  if(busy) return `<h2>Оновлення станції до ${esc(u.latest)}</h2><div class="banner run"><span class="spin"></span> ${u.state==="installing"?`Завантажую: ${u.pct} %`:"Перезапускаю станцію…"}</div><p class="muted">Не закривайте програму. Сторінка оновиться сама.</p>`;
+  return `<h2>${list.length?"Є незавершена робота й нова версія станції":"Потрібне оновлення станції"}</h2>${unfErr?`<div class="err">${esc(unfErr)}</div>`:""}${u.error?`<div class="err">Не вдалося оновити: ${esc(u.error)}</div>`:""}
+  <p>Встановлено ${esc(S.version)}, доступна ${esc(u.latest)}. ${list.length?"Закінчіть перерване, після цього станцію треба буде оновити. Нову роботу можна почати лише після оновлення.":"Калібрування й тести будуть доступні після оновлення."}</p>
+  ${list.map((x,i)=>{const [t,d]=unfText(x);return `<div class="banner warn"><b>${esc(t)}</b><div class="d">${esc(d)} <span class="small">${esc(x.time.slice(0,16))}</span></div><div class="btns"><button class="primary" data-go="${i}">Продовжити</button>${x.kind==="load"&&x.stage!=="first"?`<button data-new="${i}">Почати заново</button>`:""}${x.kind==="series"?`<button data-drop="${i}">Прибрати</button>`:""}</div></div>`;}).join("")}
+  <div class="btns"><button class="${list.length?"":"primary"}" id="uGo">${u.error?"Спробувати ще раз":list.length?`Оновити зараз до ${esc(u.latest)}`:`Оновити до ${esc(u.latest)}`}</button><button id="hLogs">Переглянути звіти</button></div>
+  <p class="small muted">Станція перезапуститься. Прошивки, налаштування, звіти й незавершені тести збережуться.${u.error?` Якщо не виходить, завантажте <a href="https://github.com/godzyki/esc-station/releases/latest" target="_blank" rel="noopener">esc_station.exe з GitHub</a> і замініть файл вручну.`:""}</p>`;
+}
 async function goUnf(x,fresh){
   unfErr="";
   if(x.kind==="series"){const r=await post("/api/series",{fresh});if(r.ok){home=false;unf=null;}else unfErr=r.error;$("panel").dataset.h="";return poll1();}
@@ -199,7 +211,7 @@ async function goUnf(x,fresh){
 }
 function bindHome(){
   const on=(i,f)=>{if($(i))$(i).onclick=f;};
-  on("hCal",()=>{home=false;render();}); on("hLoad",()=>location.href="/load"); on("hLogs",()=>location.href="/logs");
+  on("uGo",()=>installUpd(true)); on("hCal",()=>{home=false;render();}); on("hLoad",()=>location.href="/load"); on("hLogs",()=>location.href="/logs");
   document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>goUnf(unf[b.dataset.go],false));
   document.querySelectorAll("[data-new]").forEach(b=>b.onclick=()=>goUnf(unf[b.dataset.new],true));
   document.querySelectorAll("[data-drop]").forEach(b=>b.onclick=async()=>{const x=unf[b.dataset.drop];if(!confirm(x.quick?"Прибрати нагадування? На ESC, який тестувався останнім, керування (PPM) могло лишитися вимкненим. Продовження поверне його саме.":"Прибрати нагадування? Недокалібрований ESC доведеться пройти окремо."))return;await post("/api/series",{drop:true});loadUnf();});
@@ -296,6 +308,7 @@ function panelFinished(){
   const done=S.units.filter(u=>u.status==="PASS").length, tot=S.units.filter(u=>u.status!=="pending").length;
   return `<h2>Підсумки серії · ${esc(S.vehicle)}</h2>
   <div class="banner ${done===tot&&tot>0?"ok":"warn"}">Пройдено ${done} з ${tot}</div>
+  ${HELD()?`<div class="banner warn">Доступна версія ${esc(S.update.latest)}. Нову серію можна почати після оновлення.</div>`:""}
   <div style="overflow:auto"><table><thead><tr><th>Комплект</th><th>Результат</th><th>UUID</th><th>fw</th><th>R мОм / L мкГн / flux мВб</th><th>Холл</th><th>Тест / помилка</th></tr></thead><tbody>${rows}</tbody></table></div>
   <div class="btns"><button class="primary" id="bOpen">Відкрити папку звітів</button>
   ${S.summary_csv?`<a href="/api/csv"><button>Завантажити CSV</button></a>`:""}
@@ -305,20 +318,20 @@ function panelFinished(){
 
 function renderUpd(){
   const u=S.update, av=u.available&&!u.state;
-  $("btnUpd").hidden=!av||!u.can||!["idle","finished"].includes(S.phase); $("btnUpd").textContent=$("uIns").textContent=`Оновити до ${u.latest}`;
+  $("btnUpd").hidden=!av||!u.can||mustUpd()||!["idle","finished"].includes(S.phase); $("btnUpd").textContent=$("uIns").textContent=`Оновити до ${u.latest}`;
   $("uIns").hidden=!av||!u.can; $("uChk").disabled=!!u.state;
   $("updt").textContent=`Встановлено ${S.version}. `+(u.state==="checking"?"Перевіряю…":u.state==="installing"?`Завантажую ${u.latest}: ${u.pct} %`:u.state==="restarting"?"Перезапускаю станцію…"
     :u.error?`Не вийшло: ${u.error}`:av?`Доступна ${u.latest}.`+(u.can?"":" Оновлюється лише зібраний exe."):u.latest?"Це остання версія.":"");
 }
-async function installUpd(){
-  if(!confirm(`Оновити станцію до ${S.update.latest}? Вона перезапуститься. Прошивки, налаштування й звіти не зміняться.`))return;
+async function installUpd(sure){
+  if(sure!==true&&!confirm(`Оновити станцію до ${S.update.latest}? Вона перезапуститься. Прошивки, налаштування й звіти не зміняться.`))return;
   const from=S.version, r=await post("/api/update_install"); if(!r.ok){alert(r.error);return;}
   for(;;){ await new Promise(r=>setTimeout(r,700));
-    try{ const s=await (await fetch("/api/state")).json(); if(s.version!==from){location.reload();return;} S=s;render(); if(!s.update.state){alert(s.update.error);return;} }catch(e){} }
+    try{ const s=await (await fetch("/api/state")).json(); if(s.version!==from){location.reload();return;} S=s;render(); if(!s.update.state){if(sure!==true)alert(s.update.error);return;} }catch(e){} }
 }
-let toolLater=false;
+let toolLater=false, heldKey="";
 function render(){
-  $("toolm").classList.toggle("on",!!S.need_tool&&!toolLater&&S.phase==="idle"); $("tver").textContent=S.cfg.fw_version;
+  $("toolm").classList.toggle("on",!!S.need_tool&&!toolLater&&S.phase==="idle"&&!HELD()); $("tver").textContent=S.cfg.fw_version;
   renderUpd();
   $("demo").style.display=S.demo?"":"none";
   $("hsub").textContent=`${S.cfg.fw_hw_name||S.cfg.hw_name} · fw ${S.cfg.fw_version} · станція ${S.version}${S.vehicle?` · борт ${S.vehicle}`:""}`;
@@ -326,8 +339,11 @@ function render(){
   const ph=S.phase;
   if(ph!=="idle"&&ph!=="finished")home=false;
   $("btnHome").hidden=home||!["idle","finished"].includes(ph); $("units").hidden=home; document.querySelector(".logbox").hidden=home; document.querySelector("main").classList.toggle("home",home);
+  const must=mustUpd(), hk=JSON.stringify(HELD()??null);
+  if(must){home=true;$("btnHome").hidden=$("units").hidden=document.querySelector(".logbox").hidden=true;document.querySelector("main").classList.add("home");}
+  if(hk!==heldKey){heldKey=hk;unf=null;}
   if(home&&unf===null){unf=[];loadUnf();}
-  const html=home?panelHome():ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
+  const html=must?panelUpdate():home?panelHome():ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
     :ph==="running"?panelRunning():ph==="unit_done"?panelDone():panelFinished();
   // перемальовуємо панель лише якщо змінився вміст (щоб не збивати фокус і галочки)
   if($("panel").dataset.h!==html){$("panel").innerHTML=html;$("panel").dataset.h=html;bind();bindHome();}

@@ -185,6 +185,8 @@ function panelHtml(){
   if(S.phase==="writing") return `<h2>Записую VESC ID…</h2><p class="muted">Не відключайте USB і живлення.</p>`;
   if(S.phase==="checking") return `<h2>Перевіряю підключений ESC…</h2>`;
   if(S.phase==="ready"&&B?.active) return readyPlan(e);
+  if(S.held&&!S.held.includes(S.phase==="ready"?S.vehicle:V())) return `<h2>Потрібне оновлення станції</h2>${e}<div class="ban warn"><b>Доступна версія ${esc(S.latest)}</b>${S.held.length?`До оновлення можна лише закінчити перерване: борт ${S.held.map(esc).join(", ")}.`:"Нові тести будуть доступні після оновлення. Результати можна переглядати."}</div>
+    <div class="row"><a href="/"><button class="primary">${S.held.length?"Перейти на головну":"Перейти до оновлення"}</button></a>${S.phase==="ready"?'<button id="bCan">Скасувати</button>':""}</div>`;
   if(S.phase==="ready"&&S.not_ready){const d=S.device,p=S.known?[S.place]:B?.uncal||[];return `<h2>Спочатку калібрування</h2><div class="muted">${esc(S.vehicle)} · ESC ${uid(d.uuid)}</div>${e}<div class="ban warn">${esc(S.not_ready)}.</div>
     <div class="row"><a href="${calUrl(p)}"><button class="primary">Перейти до калібрування</button></a><button id="bCan">Скасувати</button></div>`;}
   if(S.phase==="ready"){
