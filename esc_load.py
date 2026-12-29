@@ -36,7 +36,7 @@ RUN_RE = re.compile(r"^(\d{8}_\d{6})_(FL|FR|RL|RR)_[0-9A-Za-z]+$")
 VEH_RE = re.compile(r"^S\d{4}$")
 NOM_LAM, NOM_R, NOM_I, MAX_DUTY = 0.0118, 0.045, 25.0, 0.95  # типовий мотор борту: з нього рахується напруга ступені
 W_AXLE, W_CURRENT = 0.5, 0.25  # вага: різниця на осі, струм відносно обертів
-HALL_TOL = 14  # допуск порівняння таблиць Холла, 1/200 оберту (≈25°); стани стоять через ~33
+HALL_AVG, HALL_MAX = 14, 30  # допуски порівняння таблиць Холла, 1/200 оберту: середнє та для одного стану; стани стоять через ~33
 SIDE_UA = {"L": "лівої", "R": "правої"}
 
 DEFAULTS = {
@@ -89,17 +89,27 @@ def side_of(place):
     return "L" if place in LEFT else "R"
 
 
+def hall_dev(vals, center=0.0):
+    """Відхилення від center на колі з 200 поділок: (середнє квадратичне, найбільше)."""
+    d = [abs((v - center + 100) % 200 - 100) for v in vals]
+    return math.sqrt(sum(x * x for x in d) / len(d)), max(d)
+
+
 def hall_relation(a, b):
-    """Як дроти таблиці b стоять відносно a: same - так само, mirror - дві фази переставлено, shift - усі три по колу, other - незрозуміло."""
-    def around(vals, center=None):  # найбільше відхилення на колі з 200 поділок
-        if center is None:
-            z = [complex(math.cos(v * math.pi / 100), math.sin(v * math.pi / 100)) for v in vals]
-            center = math.atan2(sum(x.imag for x in z), sum(x.real for x in z)) * 100 / math.pi
-        return max(abs((v - center + 100) % 200 - 100) for v in vals)
+    """Як дроти таблиці b стоять відносно a: same - так само, mirror - дві фази переставлено, shift - усі три по колу, other - незрозуміло.
+    Шість станів оцінюються разом: окремий стан залежить від струму вимірювання й тертя, а чужа проводка дає середнє відхилення понад 35."""
+    def center(vals):
+        return math.atan2(sum(math.sin(v * math.pi / 100) for v in vals), sum(math.cos(v * math.pi / 100) for v in vals)) * 100 / math.pi
+
+    def close(vals, c):
+        avg, top = hall_dev(vals, c)
+        return avg <= HALL_AVG and top <= HALL_MAX
     diff, summ = [y - x for x, y in zip(a[1:7], b[1:7])], [y + x for x, y in zip(a[1:7], b[1:7])]
-    if around(diff, 0) <= HALL_TOL:
+    if close(diff, 0):
         return "same"
-    return "mirror" if around(summ) <= HALL_TOL else "shift" if around(diff) <= HALL_TOL else "other"
+    if close(summ, center(summ)):
+        return "mirror"
+    return "shift" if abs(center(diff)) > 33 and close(diff, center(diff)) else "other"
 
 
 # ---------- прогін ----------
@@ -120,7 +130,8 @@ class LoadRunner(ec.Runner):
         self.wait, self.go = None, threading.Event()  # пауза: {"kind": "swap"|"back", "message"} та натискання «Продовжити»
         self.unsafe = False              # дроти могли переставити, а повернення ще не перевірено: PPM не вмикати
         self.on_unsafe = lambda flag: None
-        self.mc0, self.hall0 = {}, None
+        self.mc0, self.hall0 = {}, None  # hall0 - таблиця з ESC, її повертаємо наприкінці
+        self.hall_ref = None             # та сама проводка, виміряна на стенді: з нею порівнюємо після роботи з дротами
         self.results, self.warnings, self.sample = [], [], None
         self.energy, self.t0, self.dir, self.duty_set = 0.0, 0.0, 1, 0.0
         self.R = None
@@ -180,7 +191,9 @@ class LoadRunner(ec.Runner):
         if hall_relation(self.hall0, table) != "same":
             return self.step("Перевірка Холлів", "FAIL", f"таблиця в ESC {self.hall0[1:7]} не відповідає дротам, виміряно {table[1:7]} на {self.c['hall_current']:g} А. "
                              "Перевірте дроти за схемою; якщо вони правильні, пройдіть повне налаштування")
-        return self.step("Перевірка Холлів", "PASS", f"таблиця в ESC відповідає дротам: {table[1:7]}, струм {self.c['hall_current']:g} А")
+        self.hall_ref = table
+        avg, top = hall_dev([y - x for x, y in zip(self.hall0[1:7], table[1:7])])
+        return self.step("Перевірка Холлів", "PASS", f"таблиця в ESC відповідає дротам: {table[1:7]}, відхилення середнє {avg:.0f}, найбільше {top:.0f}, струм {self.c['hall_current']:g} А")
 
     def _write_hall(self, table, name, tag):
         return self._overlay_mc(name, {f"foc_hall_table__{i}": str(v) for i, v in enumerate(table)}, tag)
@@ -229,7 +242,7 @@ class LoadRunner(ec.Runner):
                 table, msg = None, f"немає зв'язку з ESC: {e!r}"
             if msg:
                 continue
-            rel = hall_relation(self.hall0, table)
+            rel = hall_relation(self.hall_ref, table)
             if rel == want:
                 return table
             msg = {"same": "Дроти ще стоять по-старому. Поміняйте місцями жовтий і зелений",
