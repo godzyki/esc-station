@@ -180,6 +180,7 @@ function advice(B){
   const uncal=B.uncal.filter(p=>!moves.some(m=>m.from===p&&m.cross)); // їх калібруватимуть уже на новому місці
   if(uncal.length&&!B.active) o.push(`Прошити й відкалібрувати: ${low(uncal)}.`);
   if(B.missing.length) o.push(`Випробувати під навантаженням: ${low(B.missing)}.`);
+  const nb=B.back.missing.filter(p=>!B.missing.includes(p)); if(nb.length) o.push(`Випробувати рух назад: ${low(nb)}. Достатньо повторити тест у режимі «Лише своя сторона».`);
   if(A?.error) o.push(esc(A.error));
   if(moves.length&&!B.active) o.push(`Переставити мотори разом з їхніми ESC: ${moves.map(m=>`${BV.NM[m.from].toLowerCase()} → ${BV.NM[m.to].toLowerCase()}`).join("; ")}.`);
   if(id.length&&!moves.length&&!B.active) o.push(`Записати VESC ID: ${id.map(p=>`${BV.NM[p].toLowerCase()} — ${B.ids[p]} (зараз ${B.units[p].vesc_id??"невідомо"})`).join(", ")}.`);
@@ -200,7 +201,7 @@ async function openBoard(v){
     $("dlg").innerHTML=`<div class="dh"><h2>Підсумок борту</h2><select id="bSel" aria-label="Борт">${vs.map(x=>`<option ${x===v?"selected":""}>${esc(x)}</option>`).join("")}</select><span class="sp"></span><a href="/load?vehicle=${esc(v)}">Відкрити на стенді</a><button id="dClose">Закрити</button></div>
     <div class="bv">${todo.length?`<div class="ban warn"><b>Що зробити</b>${todo.length>1?`<ol>${todo.map(x=>`<li>${x}</li>`).join("")}</ol>`:todo[0]}</div>`:`<div class="ban ok"><b>Борт готовий</b>Усі мотори відкалібровано й випробувано, переставляти нічого не потрібно.</div>`}
     <h2>Мотори</h2><div class="tw"><table><thead><tr><th>Місце</th><th>ESC</th><th>VESC ID</th><th>Останнє калібрування</th><th class="n">R, мОм</th><th class="n">L, мкГн</th><th class="n">Flux, мВб</th><th>Тест під навантаженням</th></tr></thead><tbody>${BV.PL.map(row).join("")}</tbody></table></div>
-    ${f}${c||(B.runs.length?"":'<p class="muted">Тестів під навантаженням для цього борту ще немає, тому порівняти сторони не можна.</p>')}</div>`;
+    ${f}${BV.back(B)}${c||(B.runs.length?"":'<p class="muted">Тестів під навантаженням для цього борту ще немає, тому порівняти сторони не можна.</p>')}</div>`;
     $("dClose").onclick=closeRun; $("bSel").onchange=e=>openBoard(e.target.value); if($("met"))$("met").onchange=e=>{metric=e.target.value;const y=$("modal").scrollTop;paint();$("modal").scrollTop=y;$("met").focus();};};
   redraw=null; paint(); $("modal").classList.add("on"); $("modal").scrollTop=0; document.body.style.overflow="hidden"; $("dlg").focus();
 }

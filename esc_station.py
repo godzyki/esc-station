@@ -37,7 +37,7 @@ import esc_load
 import esc_logs
 import updater
 
-VERSION = "1.20.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
+VERSION = "1.21.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool

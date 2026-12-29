@@ -80,5 +80,24 @@ function compare(B,metric){
     <div class="cmp" style="margin-top:8px">${G.map(g=>`<div><div class="small muted">${wires(g.d)[0].toUpperCase()+wires(g.d).slice(1)}, ${g.it[0].r.pct} % обертів · середнє ${num(g.m,md)} ${mu}</div>${bars(g.it.map(o=>({t:o.p,v:[100*(o.r[metric]/g.m-1)],tip:`${NM[o.p]}: ${num(o.r[metric],md)} ${mu}`})),["var(--series)"],ex)}</div>`).join("")}</div>`;
   return h;
 }
-return {final,compare,wires,uid,num,sg,PL,NM,LEFT};
+// ---------- вперед і назад ----------
+const stepName=r=>r.low?`газ ${r.pct} %`:`${r.pct} % обертів`;
+function back(B){
+  const K=B?.back; if(!K||!PL.some(p=>B.units[p].run))return "";
+  const have=PL.filter(p=>K.motors[p]),miss=K.missing.filter(p=>B.units[p].uuid);
+  let h=`<h2>Вперед і назад</h2>`;
+  if(miss.length) h+=`<div class="ban">Рух назад ще не випробувано: ${miss.map(p=>NM[p].toLowerCase()).join(", ")}. Повторіть тест цих моторів, достатньо режиму «Лише своя сторона».</div>`;
+  if(!have.length) return h;
+  const lim=r=>r.low?K.low_tol:K.tol, d=(v,t)=>v==null?"—":Math.abs(v)>t?`<b style="color:var(--warn)">${sg(v)}</b>`:sg(v);
+  if(K.rows.length){
+    const w=K.rows.filter(r=>r.change!=null&&Math.abs(r.change)>lim(r)),st=K.rows.filter(r=>r.change==null),own=have.filter(p=>K.motors[p].notes.length),bad=w.length||st.length;
+    h+=`<div class="ban ${bad||own.length?"warn":"ok"}"><b>${bad?"Борт може поводитися по-різному вперед і назад":own.length?"Сторони змінюються однаково, але є зауваження до моторів":"За моторами й ESC борт їхатиме вперед і назад однаково"}</b>${w.length?`Різниця сторін змінюється: ${w.map(r=>`${stepName(r)} — ${sg(r.fwd)} % вперед, ${sg(r.back)} % назад`).join("; ")}. `:""}${st.length?`Не всі мотори рушили: ${st.map(stepName).join(", ")}. `:""}${own.length?`<ul style="margin:4px 0;padding-left:20px">${own.map(p=>`<li>${NM[p]}: ${esc(K.motors[p].notes.join("; "))}</li>`).join("")}</ul>`:""}${bad||own.length?"":"Різниця лівої та правої сторін не змінюється. Якщо борт усе ж тягне, перевірте імпульси PPM, ланцюги та розподіл ваги."}</div>
+      <div class="tw sum"><table><thead><tr><th>Ліва мінус права, %</th><th class="n">Вперед</th><th class="n">Назад</th><th class="n">Зміна</th></tr></thead><tbody>${K.rows.map(r=>`<tr><td>${stepName(r)}</td><td class="n">${r.fwd==null?"не рушив":sg(r.fwd)}</td><td class="n">${r.back==null?"не рушив":sg(r.back)}</td><td class="n">${d(r.change,lim(r))}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  const cols=K.motors[have[0]].rows, cell=(m,c)=>{const r=m.rows.find(x=>x.low===c.low&&x.pct===c.pct);return !r?"—":r.diff==null?`<b style="color:var(--bad)">не рушив ${[r.fwd==null&&"вперед",r.back==null&&"назад"].filter(Boolean).join(" і ")}</b>`:`<span data-tip="Вперед ${num(r.fwd)} об/хв, ${num(r.i_fwd,1)} А; назад ${num(r.back)} об/хв, ${num(r.i_back,1)} А">${d(r.diff,lim(r))}</span>`;};
+  const go=x=>!x?"—":`${x.t==null?"не рушив":num(x.t,2)+" с"}, ${num(x.i_max)} А${x.ok<x.n?` <b style="color:var(--bad)">(${x.ok} з ${x.n})</b>`:""}${x.kick?' <b style="color:var(--warn)">ривок</b>':""}`;
+  return h+`<h3>Кожен мотор: наскільки назад швидше (+) або повільніше (−), %</h3><div class="tw"><table><thead><tr><th>Місце</th>${cols.map(c=>`<th class="n">${stepName(c)}</th>`).join("")}<th>Рушання вперед</th><th>Рушання назад</th></tr></thead><tbody>${have.map(p=>`<tr><td>${NM[p]}</td>${cols.map(c=>`<td class="n">${cell(K.motors[p],c)}</td>`).join("")}<td>${go(K.motors[p].starts.fwd)}</td><td>${go(K.motors[p].starts.back)}</td></tr>`).join("")}</tbody></table></div>
+    <p class="small muted">Дроти своєї сторони, рух назад — від'ємний duty, як від пульта. Рушання: час до 90 % швидкості та найбільший струм, 3 спроби в кожен бік. На малому газі навантаження стенда слабке, тому там видно роботу самого ESC за датчиками Холла. На рекомендацію щодо розставлення ці виміри не впливають.</p>`;
+}
+return {final,compare,back,wires,uid,num,sg,PL,NM,LEFT};
 })();

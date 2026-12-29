@@ -12,6 +12,9 @@
 інакше, ніж перестановка фаз. Тому повний тест має два етапи, обидва з додатним duty: з дротами своєї сторони, потім пауза,
 оператор переставляє дроти, станція калібрує Холли, і мотор випробовується з дротами іншої сторони. Наприкінці дроти
 повертаються, їх положення перевіряється за Холлами, і лише тоді ESC отримує початкову таблицю та PPM.
+
+Рух назад. На борту «назад» - це від'ємний duty з тими самими дротами, тому він перевіряється окремо, з дротами своєї сторони:
+ті самі ступені назад, малий газ і рушання з місця в обидва боки. На підбір місць ці виміри не впливають, лише показують різницю.
 """
 import csv
 import glob
@@ -43,11 +46,15 @@ SIDE_UA = {"L": "лівої", "R": "правої"}
 DEFAULTS = {
     "speeds": "50,80,100", "warmup": 10.0, "step_time": 8.0, "measure_time": 3.0, "ramp": 0.15,
     "max_current": 80.0, "max_erpm": 22000.0, "min_load_current": 12.0, "fet_temp_max": 70.0, "vin_min": 44.5, "vin_max": 58.4,
-    "min_gain": 0.3, "hall_current": 10.0,
+    "min_gain": 0.3, "hall_current": 10.0, "back": 1.0,
 }
 LIMITS = {"warmup": (0, 120), "step_time": (3, 60), "measure_time": (1, 30), "ramp": (0.02, 0.5), "max_current": (5, 150), "max_erpm": (1000, 100000),
           "min_load_current": (0, 100), "fet_temp_max": (40, 90), "vin_min": (20, 60), "vin_max": (30, 75),
-          "min_gain": (0, 5), "hall_current": (2, 40)}
+          "min_gain": (0, 5), "hall_current": (2, 40), "back": (0, 1)}
+LOW_GAS, LOW_TIME, LOW_MEASURE = (5, 10, 20), 4.0, 2.0  # малий газ, % duty від батареї 51,2 В: тут ESC працює за датчиками Холла
+START_GAS, START_RAMP, START_TIME, STARTS = 15, 1 / 0.7, 1.5, 3  # рушання: газ, швидкість наростання як у PPM (0,7 с на повний хід), с, разів у кожен бік
+WAY_UA = {1: "вперед", -1: "назад"}
+BACK_TOL, LOW_TOL, START_TOL = 1.0, 5.0, 0.15  # помітна різниця вперед/назад: ступені й малий газ, %; рушання, с
 
 
 def parse_speeds(text):
@@ -63,6 +70,11 @@ def parse_speeds(text):
 def step_voltage(pct, max_erpm):
     """Фазна напруга, з якою типовий мотор під навантаженням дає pct % від max_erpm."""
     return NOM_LAM * pct / 100 * max_erpm * math.pi / 30 + NOM_I * NOM_R
+
+
+def low_voltage(pct):
+    """Фазна напруга малого газу: duty pct % від номінальної батареї 16S."""
+    return pct / 100 * 51.2 / math.sqrt(3)
 
 
 def clean_config(new, base):
@@ -135,19 +147,21 @@ class LoadRunner(ec.Runner):
         self.hall_ref = None             # та сама проводка, виміряна на стенді: з нею порівнюємо після роботи з дротами
         self.results, self.warnings, self.sample = [], [], None
         self.energy, self.t0, self.dir, self.duty_set = 0.0, 0.0, 1, 0.0
+        self.way, self.extra, self.starts = 1, [], []  # 1 - вперед, -1 - назад; ступені назад і малий газ; рушання
         self.R = None
         self.vin, self.engaged = 0.0, False
         self.on_save = lambda stage: None  # станція записує стан на диск: після збою ПК тест можна продовжити
         self.resume, self.resume_stage = None, ""  # "go" - продовжити перерваний тест, "drop" - лише повернути дроти й налаштування
 
-    SAVED = ("stamp", "side", "hall0", "hall_ref", "mc0", "dev", "quick_poles", "quick_lam", "R", "results", "warnings", "steps", "telemetry", "energy", "app_backup")
+    SAVED = ("stamp", "side", "hall0", "hall_ref", "mc0", "dev", "quick_poles", "quick_lam", "R", "results", "warnings", "steps", "telemetry", "energy", "app_backup", "extra", "starts")
 
     def state(self):
         return {k: getattr(self, k) for k in self.SAVED}
 
     def load_state(self, d, mode):
         for k in self.SAVED:
-            setattr(self, k, d[k])
+            if k in d:  # журнал міг записати старіший випуск станції
+                setattr(self, k, d[k])
         # PPM ще вимкнено, положення дротів невідоме: доки його не перевірено, PPM не вмикати
         self.resume, self.app_overridden, self.unsafe = mode, True, True
 
@@ -310,7 +324,7 @@ class LoadRunner(ec.Runner):
         return self.step("Повернення дротів", "PASS", "положення дротів перевірено за Холлами, налаштування мотора як до тесту")
 
     def run_load(self):
-        if not self._stage_run():
+        if not self._stage_run() or self.c.get("back") and not self._back_run():
             return False
         if not self.swap:
             return True
@@ -333,8 +347,9 @@ class LoadRunner(ec.Runner):
                 return self.step("Перевірка застосунку", "FAIL", "PPM після тесту не підтверджено: " + "; ".join(bad)[:400])
         return ok
 
-    def _hold(self, start, end, secs, tag):
-        """Тримає duty (лінійно start->end за secs). Повертає (семпли, причина зупинки)."""
+    def _hold(self, start, end, secs, tag, low=False):
+        """Тримає duty (лінійно start->end за secs) у напрямку self.way. Повертає (семпли, причина зупинки).
+        low - малий газ: навантаження ще немає, а нерухомий мотор - це результат, а не аварія."""
         c, t0, out, last, over, lost = self.c, self.clock.now(), [], self.clock.now(), 0, None
         while True:
             now = self.clock.now()
@@ -343,7 +358,7 @@ class LoadRunner(ec.Runner):
                 return out, None
             if self.cancel.is_set():
                 return out, "зупинено оператором"
-            self.duty_set = end if start == end else start + (end - start) * el / secs
+            self.duty_set = self.way * (end if start == end else start + (end - start) * el / secs)
             self.vesc.set_duty(self.duty_set)
             s = self.vesc.values()
             if not s:
@@ -358,14 +373,15 @@ class LoadRunner(ec.Runner):
             self.telemetry.append(s)
             self.sample, self.vin = s, s["vin"]
             out.append(s)
+            # межа струму має триматися ~0,15 с: під час рушання опитуємо частіше
             over = over + 1 if abs(s["i_motor"]) > c["max_current"] else 0
             if s["fault"]:
                 return out, f"fault {s['fault']}"
-            if over >= 3 or abs(s["i_motor"]) > 1.3 * c["max_current"]:
+            if over >= (15 if tag == "рушання" else 3) or abs(s["i_motor"]) > 1.3 * c["max_current"]:
                 return out, f"струм мотора {abs(s['i_motor']):.0f} А > {c['max_current']:.0f} А"
             if abs(s["erpm"]) > 1.08 * c["max_erpm"]:  # запас: без навантаження мотор на тій самій напрузі крутиться на ~5 % швидше
                 return out, f"оберти {abs(s['erpm'])} ерпм, більше ніж на 8 % вище межі {c['max_erpm']:.0f}"
-            if start == end:
+            if start == end and not low:
                 self.engaged = self.engaged or abs(s["i_motor"]) >= c["min_load_current"]
                 lost = (lost or now) if self.engaged and abs(s["i_motor"]) < c["min_load_current"] / 2 else None
                 if lost and now - lost > 0.5:
@@ -374,9 +390,9 @@ class LoadRunner(ec.Runner):
                 return out, f"температура ключів {s['t_fet']} °C > {c['fet_temp_max']:.0f} °C"
             if not c["vin_min"] <= s["vin"] <= c["vin_max"]:
                 return out, f"напруга батареї {s['vin']} В поза {c['vin_min']}..{c['vin_max']} В"
-            if start == end and el > 2 and s["erpm"] < 200:
+            if start == end and not low and el > 2 and s["erpm"] * self.way < 200:
                 return out, "мотор не обертається або обертається не в той бік"
-            self.clock.sleep(0.05)
+            self.clock.sleep(0.01 if tag == "рушання" else 0.05)
 
     def _coast(self):
         """Знімає тягу і чекає зупинки: гальмує саме навантаження, після 5 с допомагаємо малим струмом."""
@@ -395,8 +411,9 @@ class LoadRunner(ec.Runner):
         self.vesc.set_current(0)
         return False
 
-    def _measure(self, pct, duty, samples):
-        tail = [s for s in samples if s["el"] > self.c["step_time"] - self.c["measure_time"]] or samples
+    def _measure(self, pct, duty, samples, low=False):
+        t_from = LOW_TIME - LOW_MEASURE if low else self.c["step_time"] - self.c["measure_time"]
+        tail = [s for s in samples if s["el"] > t_from] or samples
         av = lambda f: sum(f(s) for s in tail) / len(tail)
         pp, lam, R = self.quick_poles / 2, self.quick_lam, self.R
         erpm, im, iin, vin, pin = (av(lambda s: abs(s["erpm"])), av(lambda s: abs(s["i_motor"])), av(lambda s: s["i_in"]),
@@ -404,7 +421,8 @@ class LoadRunner(ec.Runner):
         rpm = erpm / pp
         # duty задає фазну напругу duty*Vin/√3; залишок різниці (просідання батареї за час ступеня) зводимо до напруги ступені
         drop = im * R
-        v_now, v_ref = duty * vin / math.sqrt(3) - drop, step_voltage(pct, self.c["max_erpm"]) - drop
+        v_step = low_voltage(pct) if low else step_voltage(pct, self.c["max_erpm"])
+        v_now, v_ref = duty * vin / math.sqrt(3) - drop, v_step - drop
         rpm_ref = rpm * v_ref / v_now if v_now > 0.5 and v_ref > 0 else rpm
         torque = 1.5 * pp * lam * im  # електромагнітний момент, без тертя
         p_mech = torque * rpm * math.pi / 30
@@ -415,8 +433,98 @@ class LoadRunner(ec.Runner):
                "eff": round(100 * p_mech / pin, 1) if pin > 20 else None,
                "drift": round(100 * abs(m2 - m1) / max(1.0, erpm), 2) if half else 0.0,
                "t_fet": round(max(s["t_fet"] for s in samples), 1), "loaded": im >= self.c["min_load_current"]}
-        self.results.append(rec)
+        if low or self.way < 0:
+            turn = av(lambda s: s["erpm"]) * self.way
+            rec.update(way=self.way, low=low, v_step=round(v_step, 4), stalled=turn < 100)
+            self.extra.append(rec)
+        else:
+            self.results.append(rec)
         return rec
+
+    def _halt(self):
+        """Плавно знімає газ і чекає повної зупинки перед зміною напрямку."""
+        d, why = abs(self.duty_set), None
+        if d > 0.05:
+            _, why = self._hold(d, 0.05, (d - 0.05) / self.c["ramp"], "гальмування", low=True)
+        if not self._coast() and not why:
+            why = "мотор не зупинився за 20 с"
+        self.duty_set = 0.0
+        self.clock.sleep(0.7)
+        return why
+
+    def _start_once(self, n):
+        """Рушання з місця з таким самим наростанням газу, як від пульта."""
+        d = min(MAX_DUTY, low_voltage(START_GAS) * math.sqrt(3) / self.vin)
+        a, why = self._hold(0.0, d, d / START_RAMP, "рушання", low=True)
+        if not why:
+            b, why = self._hold(d, d, START_TIME, "рушання", low=True)
+        if why:
+            return why
+        run = [(s["t"] - a[0]["t"], s["erpm"] * self.way, abs(s["i_motor"])) for s in a + b] if a else []
+        if not run:
+            return "немає телеметрії під час рушання"
+        end = [e for t, e, _ in run if t > run[-1][0] - 0.5]
+        top = sum(end) / len(end)
+        ok = top >= 200
+        self.starts.append({"way": self.way, "n": n, "ok": ok, "t": round(next((t for t, e, _ in run if e >= 0.9 * top), run[-1][0]), 2) if ok else None,
+                            "i_max": round(max(i for *_, i in run), 1), "rpm": round(top / (self.quick_poles / 2)), "kick": min(e for _, e, _ in run) < -100})
+        return None
+
+    def _back_run(self):
+        """Рух назад, малий газ і рушання в обидва боки з дротами своєї сторони."""
+        c, speeds, why = self.c, parse_speeds(self.c["speeds"]), None
+        say = lambda text: self.on_stage and self.on_stage(text)
+        try:
+            self.clock.sleep(0.7)
+            self.way, self.engaged, prev = -1, False, 0.0
+            for pct in speeds:
+                say(f"Назад, ступінь {pct} %")
+                d = min(MAX_DUTY, step_voltage(pct, c["max_erpm"]) * math.sqrt(3) / self.vin)
+                _, why = self._hold(prev, d, abs(d - prev) / c["ramp"], "розгін")
+                if not why:
+                    got, why = self._hold(d, d, c["step_time"], "назад")
+                if why:
+                    why = f"назад, {pct} %: {why}"
+                    break
+                prev = d
+                r = self._measure(pct, d, got)
+                self._say(f"назад, {pct} %: {r['rpm']:.0f} об/хв, мотор {r['i_motor']:.1f} А" + ("" if r["loaded"] else " - НАВАНТАЖЕННЯ НЕ ВВІМКНУЛОСЬ"))
+            why = why or self._halt()
+            for pct in LOW_GAS if not why else ():
+                for self.way in (1, -1):
+                    say(f"Малий газ {pct} %, {WAY_UA[self.way]}")
+                    d = min(MAX_DUTY, low_voltage(pct) * math.sqrt(3) / self.vin)
+                    _, why = self._hold(0.0, d, d / c["ramp"], "розгін", low=True)
+                    if not why:
+                        got, why = self._hold(d, d, LOW_TIME, "малий газ", low=True)
+                    if not why:
+                        r = self._measure(pct, d, got, low=True)
+                        self._say(f"малий газ {pct} %, {WAY_UA[self.way]}: " + ("мотор не рушив" if r["stalled"] else f"{r['rpm']:.0f} об/хв, мотор {r['i_motor']:.1f} А"))
+                        why = self._halt()
+                    if why:
+                        why = f"малий газ {pct} %, {WAY_UA[self.way]}: {why}"
+                        break
+                if why:
+                    break
+            for n in range(1, STARTS + 1) if not why else ():
+                for self.way in (1, -1):
+                    say(f"Рушання {n} з {STARTS}, {WAY_UA[self.way]}")
+                    why = self._start_once(n) or self._halt()
+                    if why:
+                        why = f"рушання {WAY_UA[self.way]}: {why}"
+                        break
+                if why:
+                    break
+        finally:
+            self.vesc.set_current(0)
+        if why:
+            self._coast()
+        self.way = 1
+        if why:
+            return self.step("Рух назад і малий газ", "FAIL", why)
+        b = back_motor(self.results, self.extra, self.starts, self.side)
+        self.warnings += [f"Вперед і назад по-різному: {t}" for t in b["notes"]]
+        return self.step("Рух назад і малий газ", "PASS", "; ".join(b["notes"]) or "вперед і назад однаково")
 
     def _stage_run(self):
         """Усі ступені з поточним положенням дротів."""
@@ -522,7 +630,7 @@ class LoadRunner(ec.Runner):
     def finish(self):
         self.overall = bool(self.results) and all(s["status"] in ("PASS", "SKIP") for s in self.steps)
         d = {"kind": "load", "vehicle": self.a.vehicle, "place": self.place, "stamp": self.stamp, "swap": self.swap,
-             "overall": "PASS" if self.overall else "FAIL", "device": self.dev, "config": self.c, "results": self.results,
+             "overall": "PASS" if self.overall else "FAIL", "device": self.dev, "config": self.c, "results": self.results, "extra": self.extra, "starts": self.starts,
              "energy_kj": round(self.energy / 1000, 1), "warnings": self.warnings, "steps": self.steps}
         if self.telemetry:
             keys = ["t", "side", "step", "duty_set", "duty", "erpm", "i_motor", "i_in", "vin", "p_in", "t_fet", "fault"]
@@ -554,6 +662,7 @@ _SIM_I = [sim_load_current(w * 20.0) if w > 8 else 25.0 for w in range(200)]
 
 
 class SimVesc:
+    BACK = 1.003  # назад трохи повільніше
     LAM = {"FL": 0.01165, "RL": 0.01172, "FR": 0.01200, "RR": 0.01208}
 
     def __init__(self, place, R=0.045, load=3.54, flip=False):
@@ -578,7 +687,7 @@ class SimVesc:
         n = min(5000, int((now - self.t) / h))
         for _ in range(n):
             if self.mode == "d":
-                self.I = max(-100, min(100, (self.x * self.vin / math.sqrt(3) - pp * self.w * self.lam * self.k) / self.R))
+                self.I = max(-100, min(100, (self.x * self.vin / math.sqrt(3) - pp * self.w * self.lam * self.k * (self.BACK if self.w < 0 else 1)) / self.R))
             else:
                 self.I = self.x if self.mode == "i" else (-math.copysign(self.x, self.w) if abs(self.w) > 1 else 0.0)
             self.on = self.on + h if abs(self.w) > 60 else 0.0  # ESC навантаження живиться від обертання і стартує не одразу
@@ -591,7 +700,7 @@ class SimVesc:
         self._go()
         p = 1.5 * 8 * self.lam * self.I * self.w + 1.5 * self.I ** 2 * self.R + 12
         self.vin = 52.6 - 0.02 * p / 52
-        return {"t_fet": 31.0, "i_motor": round(self.I + random.gauss(0, 0.2), 2), "i_in": round(p / self.vin, 2), "duty": self.x if self.mode == "d" else 0.0,
+        return {"t_fet": 31.0, "i_motor": round(self.I * (-1 if self.w < 0 else 1) + random.gauss(0, 0.2), 2), "i_in": round(p / self.vin, 2), "duty": self.x if self.mode == "d" else 0.0,
                 "erpm": round(self.w * 8 * 30 / math.pi + random.gauss(0, 8)), "vin": round(self.vin, 1), "fault": 0}
 
 
@@ -665,11 +774,11 @@ def list_load(root, vehicle):
             d = _cache[path][1]
             bad = [s for s in d["steps"] if s["status"] == "FAIL"]
             out.append({"id": n, "time": datetime.strptime(d["stamp"], "%Y%m%d_%H%M%S").strftime("%Y-%m-%d %H:%M:%S"), "place": d["place"],
-                        "uuid": d["device"].get("uuid", ""), "overall": d["overall"], "swap": bool(d.get("swap")), "results": d["results"],
+                        "uuid": d["device"].get("uuid", ""), "overall": d["overall"], "swap": bool(d.get("swap")), "results": d["results"], "extra": d.get("extra") or [], "starts": d.get("starts") or [],
                         "r_ohm": (d["device"].get("motor") or {}).get("R_ohm") or NOM_R, "hall_swapped": d["device"].get("hall_swapped"),
                         "energy_kj": d["energy_kj"], "warnings": d["warnings"], "error": "; ".join(f"{s['step']}: {s['detail']}" for s in bad)})
         except Exception as e:
-            out.append({"id": n, "time": "", "place": RUN_RE.match(n)[2], "uuid": "", "overall": "FAIL", "swap": False, "results": [],
+            out.append({"id": n, "time": "", "place": RUN_RE.match(n)[2], "uuid": "", "overall": "FAIL", "swap": False, "results": [], "extra": [], "starts": [],
                         "energy_kj": 0, "warnings": [], "error": f"звіт не читається: {e!r}"})
     return out
 
@@ -743,6 +852,70 @@ def placement(commission, load, vehicle, plan, ids):
     return origin, {u: target[u] if u in done else origin[u] for u in origin}, done, True
 
 
+# ---------- вперед і назад ----------
+def back_motor(results, extra, starts, side, key="rpm_ref"):
+    """Один мотор: однакові ступені вперед і назад. diff, % - наскільки назад швидше (+) або повільніше (-)."""
+    fwd = {(False, r["pct"]): r for r in results if r.get("side") == side and r["loaded"]}
+    fwd.update({(True, r["pct"]): r for r in extra if r["low"] and r["way"] > 0})
+    rows, notes = [], []
+    for b in sorted((r for r in extra if r["way"] < 0), key=lambda r: (not r["low"], r["pct"])):
+        f = fwd.get((b["low"], b["pct"]))
+        if not f or not b["low"] and not b["loaded"]:
+            continue
+        name, stall = f"{'газ' if b['low'] else 'ступінь'} {b['pct']} %", [WAY_UA[w] for w, r in ((1, f), (-1, b)) if r.get("stalled")]
+        diff = None if stall else round(100 * (b[key] / f[key] - 1), 2)
+        rows.append({"low": b["low"], "pct": b["pct"], "fwd": None if f.get("stalled") else f[key], "back": None if b["stalled"] else b[key], "diff": diff,
+                     "i_fwd": f["i_motor"], "i_back": b["i_motor"]})
+        if stall:
+            notes.append(f"{name}: мотор не рушив {' і '.join(stall)}")
+        elif abs(diff) > (LOW_TOL if b["low"] else BACK_TOL):
+            notes.append(f"{name}: назад {'швидше' if diff > 0 else 'повільніше'} на {abs(diff):.1f} %".replace(".", ","))
+    st = {}
+    for w, name in ((1, "fwd"), (-1, "back")):
+        g = [x for x in starts if x["way"] == w]
+        t = [x["t"] for x in g if x["ok"]]
+        if g:
+            st[name] = {"n": len(g), "ok": len(t), "t": round(sum(t) / len(t), 2) if t else None, "i_max": round(max(x["i_max"] for x in g), 1), "kick": sum(x["kick"] for x in g)}
+            if len(t) < len(g):
+                notes.append(f"рушання {WAY_UA[w]}: {len(g) - len(t)} з {len(g)} разів не рушив")
+            if st[name]["kick"]:
+                notes.append(f"рушання {WAY_UA[w]}: ривок у протилежний бік, {st[name]['kick']} з {len(g)}")
+    if len(st) == 2 and st["fwd"]["t"] and st["back"]["t"] and abs(st["fwd"]["t"] - st["back"]["t"]) > START_TOL:
+        notes.append(f"розгін з місця: вперед {st['fwd']['t']} с, назад {st['back']['t']} с".replace(".", ","))
+    return {"rows": rows, "starts": st, "notes": notes}
+
+
+def back_board(units, extras):
+    """Борт: різниця лівої та правої сторін окремо вперед і назад. extras: uuid -> прогін із рухом назад (зведений, як lev)."""
+    miss = [p for p in PLACES if units[p] not in extras]
+    motors = {p: back_motor(extras[u]["results"], extras[u]["extra"], extras[u]["starts"], side_of(p), "rpm_eq") for p, u in units.items() if p not in miss}
+    rows = []
+    if not miss:
+        by = {p: {(r["low"], r["pct"]): r for r in m["rows"]} for p, m in motors.items()}
+        for k in sorted(set.intersection(*(set(x) for x in by.values())), key=lambda k: (not k[0], k[1])):
+            row = {"low": k[0], "pct": k[1]}
+            for way in ("fwd", "back"):
+                x = {p: by[p][k][way] for p in PLACES}
+                if None in x.values():
+                    row[way] = None
+                    continue
+                row[way] = round(100 * ((x["FL"] + x["RL"]) - (x["FR"] + x["RR"])) / 2 / (sum(x.values()) / 4), 2)
+            row["change"] = None if None in (row["fwd"], row["back"]) else round(row["back"] - row["fwd"], 2)
+            rows.append(row)
+    return {"missing": miss, "motors": motors, "rows": rows, "tol": BACK_TOL, "low_tol": LOW_TOL}
+
+
+def merged(runs):
+    """Найновіший прогін мотора; якщо в ньому лише своя сторона, дані іншої беруться з попереднього двостороннього тесту."""
+    new = runs[0]
+    have = {r.get("side") for r in new["results"] if r["loaded"]}
+    for old in runs[1:]:
+        more = [r for r in old["results"] if r["loaded"] and r.get("side") and r["side"] not in have]
+        if more and len(have) == 1:
+            return dict(new, results=new["results"] + more)
+    return new
+
+
 # ---------- підбір місць ----------
 def by_side(run):
     """Результати за положенням дротів: L - як на лівій стороні, R - як на правій."""
@@ -776,7 +949,15 @@ def level(runs):
             r["p_in"] = round(r["p_in"] * k)
             r["eff"] = round(r["eff"] / k, 1) if r.get("eff") else r.get("eff")
             res.append(r)
-        out[u] = dict(run, results=res, sensor=round(100 * (1 / k - 1), 2))
+        ext = []
+        for r in run.get("extra") or []:
+            r = dict(r, rpm_eq=r["rpm_ref"])
+            drop = r["i_motor"] * run["r_ohm"]
+            v = drop + r["rpm"] * (r["v_step"] - drop) / r["rpm_ref"] if r["rpm_ref"] else 0
+            if v * k - drop > 0.2:
+                r["rpm_eq"] = round(r["rpm"] * (r["v_step"] - drop) / (v * k - drop), 1)
+            ext.append(r)
+        out[u] = dict(run, results=res, extra=ext, sensor=round(100 * (1 / k - 1), 2))
     return out
 
 
@@ -1378,6 +1559,7 @@ class LoadStand:
             if r["overall"] == "PASS" and r["time"] >= m.get("since", ""):
                 good.setdefault(r["uuid"], []).append(r)
         units = {p: next((u for u, q in where.items() if q == p), "") for p in PLACES}
+        good = {u: [merged(rr)] + rr[1:] for u, rr in good.items()}
         missing = [p for p in PLACES if units[p] not in good]
         lev = level({u: good[u][0] for u in units.values() if u in good})
         cal = self.calibrated(vehicle)
@@ -1386,6 +1568,12 @@ class LoadStand:
         out["uncal"] = [p for p in PLACES if not out["units"][p]["setup"]]
         out["unfinished"] = [{"uuid": j["uuid"], "place": j["place"], "stage": j["stage"], "time": j["time"],
                               "results": j.get("state", {}).get("results", [])} for j in self.journals(vehicle)]
+        backs = {}  # найновіший прогін із рухом назад, зроблений з дротами тієї сторони, де мотор стоїть
+        for p, u in units.items():
+            r = next((r for r in good.get(u, []) if any(x["side"] == side_of(p) for x in r["extra"])), None)
+            if r:
+                backs[u] = r
+        out["back"] = back_board(units, level(backs)) if backs else {"missing": [p for p in PLACES if units[p] in good], "motors": {}, "rows": []}
         if not missing:
             out["analysis"] = analyse(units, good, self.cfg["min_gain"], m["plan"]["assign"] if active else None)
         return out

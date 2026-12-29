@@ -62,6 +62,7 @@ pre{font:12px/1.45 Consolas,monospace;white-space:pre-wrap;max-height:170px;over
   </div>
   <section class="card bv" id="final" hidden></section>
   <section class="card bv" id="cmp" hidden></section>
+  <section class="card bv" id="back" hidden></section>
   <section class="card" id="runs" hidden></section>
   <section class="card"><details id="sd"><summary>Налаштування тесту</summary><div class="frm" id="frm" style="margin-top:12px"></div>
     <div class="row" style="margin-top:12px"><button id="bSave">Зберегти</button><span id="smsg" class="small"></span></div></details></section>
@@ -82,7 +83,7 @@ const V=()=>digits.length===4?"S"+digits:"";
 // ---------- борт ----------
 async function loadBoard(){
   const v=V(); B=v?await (await fetch("/api/load/board?vehicle="+v)).json().catch(()=>null):null;
-  if(v!==V())return; drawPlaces(); drawFinal(); drawCmp(); drawRuns();
+  if(v!==V())return; drawPlaces(); drawFinal(); drawBack(); drawCmp(); drawRuns();
 }
 const top1=(r,p=r.place)=>r.results.filter(x=>x.side===(LEFT[p]?"L":"R")).at(-1)||r.results.at(-1);  // верхня ступінь із дротами сторони p
 function drawPlaces(){
@@ -166,7 +167,7 @@ function panelHtml(){
       ${idHtml(d,p)}
       ${p?`<h3>Підключення дротів</h3>${wiringHtml(p)}`:""}
       <h3>Етапи</h3><label class="chk"><input type="radio" name="rv" value="1" ${swap?"checked":""}><span>Обидві сторони: тест, пауза для перестановки двох дротів, другий тест<br><span class="muted small">потрібно, щоб оцінити переставляння між лівою та правою стороною. Наприкінці дроти треба повернути</span></span></label>
-      <label class="chk"><input type="radio" name="rv" value="" ${swap?"":"checked"}><span>Лише своя сторона, без перестановки дротів</span></label>
+      <label class="chk"><input type="radio" name="rv" value="" ${swap?"":"checked"}><span>Лише своя сторона, без перестановки дротів</span></label>${+S.cfg.back?`<p class="small muted">Після ступенів вперед станція з дротами своєї сторони проїде ті самі ступені назад, перевірить малий газ 5, 10 і 20 % та рушання з місця в обидва боки. Це додає приблизно 2 хвилини.</p>`:""}
       <h3>Готовність</h3><label class="chk"><input type="checkbox" id="ack" ${ack?"checked":""}><span>${CHECK}</span></label>${e}
       <div class="row" style="margin-top:12px"><button class="primary" id="bGo" ${ack&&p?"":"disabled"}>Почати тест</button><button id="bCan">Скасувати</button></div>`;
   }
@@ -222,6 +223,7 @@ function charts(el,tel,poles,live){
 // ---------- порівняння і підбір: розмітка в station_board.js, спільна з історією ----------
 const wires=BV.wires;
 function drawFinal(){const h=BV.final(B);$("final").hidden=!h;$("final").innerHTML=h;}
+function drawBack(){const h=BV.back(B);$("back").hidden=!h;$("back").innerHTML=h;}
 function drawCmp(){const h=BV.compare(B,metric);$("cmp").hidden=!h;$("cmp").innerHTML=h;if($("met"))$("met").onchange=e=>{metric=e.target.value;drawCmp();$("met").focus();};}
 
 // ---------- прогони ----------
@@ -235,11 +237,11 @@ function drawRuns(){
 }
 async function detail(){const id=openId,r=await fetch(`/api/load/run?vehicle=${B.vehicle}&id=${encodeURIComponent(id)}`);if(!r.ok||id!==openId)return;R=await r.json();drawDet();}
 function drawDet(){const e=$("det"),r=B.runs.find(x=>x.id===openId);if(!e||!r)return;
-  e.innerHTML=`${r.results.length?`<table><thead><tr><th>Дроти</th><th class="n">Ступінь</th><th class="n">duty</th><th class="n">об/хв</th><th class="n">об/хв зведені</th><th class="n">Мотор, А</th><th class="n">Батарея, А</th><th class="n">Батарея, В</th><th class="n">Потужність, Вт</th><th class="n">Момент ≈, Нм</th><th class="n">ККД ≈, %</th><th>Навантаження</th></tr></thead><tbody>${r.results.map(x=>`<tr><td>${wires(x.side)}</td><td class="n">${x.pct?x.pct+" %":"—"}</td><td class="n">${num(x.duty,2)}</td><td class="n">${num(x.rpm)}</td><td class="n">${num(x.rpm_ref)}</td><td class="n">${num(x.i_motor,1)}</td><td class="n">${num(x.i_in,1)}</td><td class="n">${num(x.vin,1)}</td><td class="n">${num(x.p_in)}</td><td class="n">${num(x.torque,1)}</td><td class="n">${num(x.eff,1)}</td><td>${x.loaded?"є":"немає"}</td></tr>`).join("")}</tbody></table>`:""}<div id="dc"></div>`;
+  e.innerHTML=`${r.results.length?`<table><thead><tr><th>Дроти</th><th class="n">Ступінь</th><th class="n">duty</th><th class="n">об/хв</th><th class="n">об/хв зведені</th><th class="n">Мотор, А</th><th class="n">Батарея, А</th><th class="n">Батарея, В</th><th class="n">Потужність, Вт</th><th class="n">Момент ≈, Нм</th><th class="n">ККД ≈, %</th><th>Навантаження</th></tr></thead><tbody>${r.results.map(x=>`<tr><td>${wires(x.side)}</td><td class="n">${x.pct?x.pct+" %":"—"}</td><td class="n">${num(x.duty,2)}</td><td class="n">${num(x.rpm)}</td><td class="n">${num(x.rpm_ref)}</td><td class="n">${num(x.i_motor,1)}</td><td class="n">${num(x.i_in,1)}</td><td class="n">${num(x.vin,1)}</td><td class="n">${num(x.p_in)}</td><td class="n">${num(x.torque,1)}</td><td class="n">${num(x.eff,1)}</td><td>${x.loaded?"є":"немає"}</td></tr>`).join("")}</tbody></table>`:""}${r.extra.length?`<div class="small" style="font-weight:600;margin-top:10px">Рух назад і малий газ</div><table><thead><tr><th>Напрямок</th><th class="n">Ступінь</th><th class="n">duty</th><th class="n">об/хв</th><th class="n">Мотор, А</th><th class="n">Батарея, В</th></tr></thead><tbody>${r.extra.map(x=>`<tr><td>${x.way>0?"вперед":"назад"}</td><td class="n">${x.low?"газ ":""}${x.pct} %</td><td class="n">${num(x.duty,2)}</td><td class="n">${x.stalled?"не рушив":num(x.rpm)}</td><td class="n">${num(x.i_motor,1)}</td><td class="n">${num(x.vin,1)}</td></tr>`).join("")}</tbody></table>`:""}<div id="dc"></div>`;
   if(R.telemetry.length>2)charts($("dc"),R.telemetry,16,false);}
 
 // ---------- налаштування ----------
-const F=[["speeds","Ступені, % від максимальних обертів"],["warmup","Прогрів перед вимірюванням, с"],["step_time","Час ступеня, с"],["measure_time","Вимірювання в кінці ступеня, с"],["ramp","Швидкість зміни duty, за секунду"],["max_current","Аварійна межа струму мотора, А"],["max_erpm","Максимальні оберти (100 %), ерпм"],["hall_current","Струм калібрування Холлів, А"],["min_load_current","Навантаження є, якщо струм мотора не менший, А"],["fet_temp_max","Межа температури ключів, °C"],["vin_min","Батарея мінімум, В"],["vin_max","Батарея максимум, В"],["min_gain","Мінімальний виграш для перестановки, %"]];
+const F=[["speeds","Ступені, % від максимальних обертів"],["warmup","Прогрів перед вимірюванням, с"],["step_time","Час ступеня, с"],["measure_time","Вимірювання в кінці ступеня, с"],["ramp","Швидкість зміни duty, за секунду"],["max_current","Аварійна межа струму мотора, А"],["max_erpm","Максимальні оберти (100 %), ерпм"],["hall_current","Струм калібрування Холлів, А"],["min_load_current","Навантаження є, якщо струм мотора не менший, А"],["fet_temp_max","Межа температури ключів, °C"],["vin_min","Батарея мінімум, В"],["vin_max","Батарея максимум, В"],["min_gain","Мінімальний виграш для перестановки, %"],["back","Рух назад, малий газ і рушання: 1 — перевіряти, 0 — ні"]];
 function drawForm(){$("frm").innerHTML=F.map(([k,l])=>`<label>${l}<input type="text" id="c_${k}" value="${esc(S.cfg[k])}"></label>`).join("");}
 $("bSave").onclick=async()=>{const r=await post("config",Object.fromEntries(F.map(([k])=>[k,$("c_"+k).value])));$("smsg").textContent=r.ok?"Збережено":r.error;$("smsg").style.color=r.ok?"var(--ok)":"var(--bad)";if(r.ok){await poll1();drawForm();loadBoard();}};
 
