@@ -154,6 +154,11 @@ class LoadRunner(ec.Runner):
         return True
 
     # --- другий етап: перестановка дротів ---
+    def hall_amps(self):
+        """Струм, яким Холли міряє автовизначення під час налаштування (bldc: i_max / 3, i_max = sqrt(P / R / 1.5)).
+        Таблиця залежить від струму, тому порівнювати можна лише виміри на однаковому."""
+        return math.sqrt(self.a.max_power_loss / self.R / 1.5) / 3
+
     def _hall(self):
         """Калібрування Холлів без запису в ESC. Повертає (таблиця, помилка)."""
         s = self.vesc.values()
@@ -163,9 +168,9 @@ class LoadRunner(ec.Runner):
             return None, f"fault {s['fault']}, батарея {s['vin']} В (допустимо {self.c['vin_min']}..{self.c['vin_max']} В)"
         if abs(s["erpm"]) > 150:
             return None, "мотор обертається: зачекайте зупинки"
-        p = self.vesc.request(bytes([ec.COMM_DETECT_HALL_FOC]) + struct.pack(">i", int(self.a.hall_current * 1000)), ec.COMM_DETECT_HALL_FOC, 60)
+        p = self.vesc.request(bytes([ec.COMM_DETECT_HALL_FOC]) + struct.pack(">i", int(self.hall_amps() * 1000)), ec.COMM_DETECT_HALL_FOC, 60)
         table = list(p[1:9]) if p and len(p) >= 9 else None
-        return (table, "") if self._hall_ok(table) else (None, f"Холли не визначились ({table}): перевірте дроти мотора, датчики Холла і чи вільний вал")
+        return (table, "") if self._hall_ok(table) else (None, f"Холли не визначились на струмі {self.hall_amps():.1f} А ({table}): перевірте дроти мотора, датчики Холла і чи легко обертається вал")
 
     def hall_base(self):
         """До зміни дротів: калібрування на стенді працює, а таблиця в ESC відповідає дротам."""
@@ -178,9 +183,9 @@ class LoadRunner(ec.Runner):
         if err:
             return self.step("Перевірка Холлів", "FAIL", err)
         if hall_relation(self.hall0, table) != "same":
-            return self.step("Перевірка Холлів", "FAIL", f"таблиця в ESC {self.hall0[1:7]} не відповідає дротам, виміряно {table[1:7]}. "
+            return self.step("Перевірка Холлів", "FAIL", f"таблиця в ESC {self.hall0[1:7]} не відповідає дротам, виміряно {table[1:7]} на {self.hall_amps():.1f} А. "
                              "Перевірте дроти за схемою; якщо вони правильні, пройдіть повне налаштування")
-        return self.step("Перевірка Холлів", "PASS", f"таблиця в ESC відповідає дротам: {table[1:7]}")
+        return self.step("Перевірка Холлів", "PASS", f"таблиця в ESC відповідає дротам: {table[1:7]}, струм {self.hall_amps():.1f} А")
 
     def _write_hall(self, table, name, tag):
         return self._overlay_mc(name, {f"foc_hall_table__{i}": str(v) for i, v in enumerate(table)}, tag)
@@ -968,7 +973,7 @@ class LoadStand:
             if not self.st.demo and not os.path.isfile(self.resolve(tool)):
                 return f"Не знайдено VESC Tool: {self.resolve(tool)}"
             argv = ["--vesc-tool", self.resolve(tool), "--mc-xml", self.resolve(c["mc_xml"]), "--app-xml", self.resolve(c["app_xml"]), "--out", out,
-                    "--yes", "--quick", "--vehicle", self.vehicle, "--hw-name", c["hw_name"]] + (["--port", c["port"]] if c["port"] else [])
+                    "--yes", "--quick", "--vehicle", self.vehicle, "--hw-name", c["hw_name"], "--max-power-loss", str(c["max_power_loss"])] + (["--port", c["port"]] if c["port"] else [])
             self.cancel.clear()
             self.log = []
             self.runner = (DemoLoadRunner if self.st.demo else LoadRunner)(
