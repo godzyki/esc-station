@@ -35,7 +35,7 @@ NAMES, VESC_IDS = esc_logs.UNIT_NAMES, esc_logs.VESC_IDS
 RUN_RE = re.compile(r"^(\d{8}_\d{6})_(FL|FR|RL|RR)_[0-9A-Za-z]+$")
 VEH_RE = re.compile(r"^S\d{4}$")
 NOM_LAM, NOM_R, NOM_I, MAX_DUTY = 0.0118, 0.045, 25.0, 0.95  # типовий мотор борту: з нього рахується напруга ступені
-W_AXLE, W_CURRENT = 0.5, 0.25  # вага: різниця на осі, струм відносно обертів
+W_AXLE = 0.5  # вага різниці на осі. Струм у підборі не бере участі: на стенді він плаває на 2-3 % навіть у того самого мотора
 HALL_AVG, HALL_MAX = 14, 30  # допуски порівняння таблиць Холла, 1/200 оберту: середнє та для одного стану; стани стоять через ~33
 SIDE_UA = {"L": "лівої", "R": "правої"}
 
@@ -621,6 +621,7 @@ def list_load(root, vehicle):
             bad = [s for s in d["steps"] if s["status"] == "FAIL"]
             out.append({"id": n, "time": datetime.strptime(d["stamp"], "%Y%m%d_%H%M%S").strftime("%Y-%m-%d %H:%M:%S"), "place": d["place"],
                         "uuid": d["device"].get("uuid", ""), "overall": d["overall"], "swap": bool(d.get("swap")), "results": d["results"],
+                        "r_ohm": (d["device"].get("motor") or {}).get("R_ohm") or NOM_R, "hall_swapped": d["device"].get("hall_swapped"),
                         "energy_kj": d["energy_kj"], "warnings": d["warnings"], "error": "; ".join(f"{s['step']}: {s['detail']}" for s in bad)})
         except Exception as e:
             out.append({"id": n, "time": "", "place": RUN_RE.match(n)[2], "uuid": "", "overall": "FAIL", "swap": False, "results": [],
@@ -647,6 +648,16 @@ def thin(rows, n=700):
 
 def now_iso():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def wires_wrong(table, expected):
+    """Чи дроти після переходу на іншу сторону підключені неправильно. expected - таблиця цього мотора з переставленими дротами зі стенда.
+    Струм калібрування там інший, тому тут м'якший допуск, ніж у hall_relation: чужа проводка дає понад 35."""
+    ok, _ = hall_dev([y - x for x, y in zip(expected[1:7], table[1:7])])
+    home, _ = hall_dev([y + x for x, y in zip(expected[1:7], table[1:7])])
+    if home < ok and home <= 25:
+        return "жовтий і зелений дроти не переставлено"
+    return "дроти підключено не за схемою" if ok > 25 else ""
 
 
 def crosses(a, b):
@@ -678,7 +689,7 @@ def placement(commission, load, vehicle, plan, ids):
     for r in sorted((r for r in commission if r.get("vehicle") == vehicle and r.get("overall") == "PASS" and r["time"] >= plan["time"]), key=lambda r: r["time"]):
         if r["uuid"] not in target or r["unit"] not in (target[r["uuid"]], origin[r["uuid"]]):
             return base, base, set(), False  # борт змінився не за планом
-        if r["mode"] == "full":
+        if r["mode"] == "full" and r["time"] > plan.get("bad", {}).get(r["uuid"], ""):  # bad: відкалібровано з непереставленими дротами
             last[r["uuid"]] = r["unit"]
     done = {u for u in moved if last.get(u, origin[u]) == target[u] or not crosses(origin[u], target[u]) and u not in last
             and ids.get(u, {}).get("written") and ids[u]["id"] == VESC_IDS[target[u]] and ids[u]["time"] >= plan["time"]}
@@ -697,26 +708,54 @@ def by_side(run):
     return out
 
 
+def level(runs):
+    """runs: uuid -> прогін PASS. Копії прогонів із rpm_eq - обертами за однакового duty від однієї батареї.
+    Датчики напруги різних ESC розходяться на 2-3 %, а duty під час тесту рахувався за датчиком самого ESC: rpm_ref тому
+    порівнює датчики, а не мотори. На борту всі ESC живляться від однієї батареї, тому вважаємо, що й на стенді вона була однакова,
+    а різницю показів на найменшій ступені списуємо на датчики."""
+    first = {u: min((r for r in run["results"] if r["loaded"] and "side" in r), key=lambda r: r["target"], default=None) for u, run in runs.items()}
+    low = min((r["target"] for r in first.values() if r), default=0)
+    seen = [r["vin"] for r in first.values() if r and r["target"] == low]
+    out = {}
+    for u, run in runs.items():
+        f = first[u]
+        k = sum(seen) / len(seen) / f["vin"] if f and f["target"] == low else 1.0  # справжня напруга / показ датчика
+        res = []
+        for r in run["results"]:
+            r = dict(r, rpm_eq=r.get("rpm_ref"))
+            if r.get("target") and r.get("rpm_ref"):
+                drop, v_ref = r["i_motor"] * run["r_ohm"], NOM_LAM * r["target"] * math.pi / 30 + NOM_I * NOM_R
+                v = drop + r["rpm"] * (v_ref - drop) / r["rpm_ref"]  # фазна напруга за датчиком ESC, точніше за округлений duty
+                if v * k - drop > 0.5:
+                    r["rpm_eq"] = round(r["rpm"] * (v_ref - drop) / (v * k - drop), 1)
+            r["p_in"] = round(r["p_in"] * k)
+            r["eff"] = round(r["eff"] / k, 1) if r.get("eff") else r.get("eff")
+            res.append(r)
+        out[u] = dict(run, results=res, sensor=round(100 * (1 / k - 1), 2))
+    return out
+
+
 def score(assign, data):
     """assign: місце -> uuid. Різниця сторін і осей у % для кожної ступені; None, якщо даних немає."""
     rows, costs = [], []
     sets = {p: data[u][side_of(p)] for p, u in assign.items()}
     for d in sorted(set.intersection(*(set(s) for s in sets.values()))):
         v = {}
-        for key in ("rpm_ref", "i_motor"):
+        for key in ("rpm_eq", "i_motor"):
             x = {p: sets[p][d][key] for p in PLACES}
             m = sum(x.values()) / 4
             v[key] = (100 * ((x["FL"] + x["RL"]) - (x["FR"] + x["RR"])) / 2 / m,
                       100 * (abs(x["FL"] - x["FR"]) + abs(x["RL"] - x["RR"])) / 2 / m)
-        (s, a), (si, ai) = v["rpm_ref"], v["i_motor"]
-        costs.append(abs(s) + W_AXLE * a + W_CURRENT * (abs(si) + W_AXLE * ai))
+        (s, a), (si, _) = v["rpm_eq"], v["i_motor"]
+        costs.append(abs(s) + W_AXLE * a)
         rows.append({"pct": sets["FL"][d]["pct"], "side": round(s, 2), "axle": round(a, 2), "side_i": round(si, 2)})
     return {"cost": math.sqrt(sum(c * c for c in costs) / len(costs)), "rows": rows} if rows else None
 
 
 def analyse(units, runs, min_gain, fixed=None):
     """units: місце -> uuid (зараз), runs: uuid -> прогони PASS, нові зверху."""
-    data = {u: by_side(runs[u][0]) for u in units.values()}
+    lev = level({u: runs[u][0] for u in units.values()})
+    data = {u: by_side(r) for u, r in lev.items()}
     now = score(units, data)
     if not now:
         return {"error": "Немає спільних ступенів під навантаженням для всіх чотирьох моторів. Повторіть тести з однаковими налаштуваннями."}
@@ -754,6 +793,7 @@ class LoadStand:
         self.phase, self.vehicle, self.device, self.place, self.known = "idle", "", None, "", False
         self.stage = self.message = self.note = self.target = ""
         self.runner, self.last, self.log = None, None, []
+        self.demo_runs = []  # демо: калібрування під час розставлення
         self.cfg = dict(DEFAULTS)
         try:
             with open(conf_path, encoding="utf-8") as f:
@@ -773,7 +813,7 @@ class LoadStand:
             self.log = (self.log + [f"{datetime.now():%H:%M:%S} {x}" for x in str(text).splitlines() if x])[-200:]
 
     def commission(self):
-        return [] if self.st.demo else esc_logs.list_runs(self.resolve(self.st.cfg["out"]))
+        return list(self.demo_runs) if self.st.demo else esc_logs.list_runs(self.resolve(self.st.cfg["out"]))
 
     # --- пам'ять про борт: план перестановки та записані VESC ID ---
     def meta(self, vehicle):
@@ -790,11 +830,18 @@ class LoadStand:
             json.dump(m, f, ensure_ascii=False, indent=2)
         os.replace(path + ".tmp", path)
 
+    def where(self, vehicle, runs, com, m):
+        """placement(), але рекомендація, яку ще не почали виконувати, ні на що не впливає."""
+        w = placement(com, runs, vehicle, m["plan"], m["ids"])
+        if m["plan"] and not w[2] and not m["plan"].get("started"):
+            w = placement(com, runs, vehicle, None, m["ids"])
+        return w
+
     def replan(self, vehicle):
         """Запам'ятати рекомендацію. Перестановку, яку вже почали виконувати, не чіпаємо."""
         b, m = self.board(vehicle), self.meta(vehicle)
         a = b["analysis"]
-        if a and not a.get("error") and not (b["active"] and b["done"]):
+        if a and not a.get("error") and not b["active"]:
             a = analyse(b["raw_units"], b["good"], self.cfg["min_gain"])
             m["plan"] = {"time": now_iso(), "from": b["raw_units"], "assign": a["assign"]} if a["moves"] else None
             self.save_meta(vehicle, m)
@@ -854,15 +901,102 @@ class LoadStand:
         threading.Thread(target=self._write_id, args=(place, dict(self.device)), daemon=True).start()
         return ""
 
-    def _write_id(self, place, info):
-        n, err = VESC_IDS[place], ""
+    # --- розставлення моторів за рекомендацією ---
+    def rearrange(self, vehicle, on):
+        with self.lock:
+            if not vehicle:
+                return "Введіть номер борту"
+            if self.phase not in ("idle", "ready") or self.st.phase not in ("idle", "finished"):
+                return "Стенд або станція зайняті"
+            b = self.board(vehicle)
+            if on:
+                if b["active"]:
+                    return ""
+                self.replan(vehicle)
+            elif b["active"] and (b["done"] or self.meta(vehicle)["plan"].get("bad")):
+                return "Частину моторів уже перекалібровано для нових місць: завершіть розставлення, інакше два ESC опиняться на одному місці"
+            m = self.meta(vehicle)
+            if not m["plan"]:
+                return "Переставляти нічого не потрібно" if on else ""
+            m["plan"].pop("started", None)
+            if on:
+                m["plan"]["started"] = now_iso()
+            self.save_meta(vehicle, m)
+            self.phase, self.device, self.vehicle, self.message, self.note, self.last = "idle", None, vehicle, "", "", None
+        return ""
+
+    def setup(self, ack):
+        """Повна прошивка й калібрування підключеного ESC для його нового місця."""
+        with self.lock:
+            if self.phase != "ready":
+                return "Спочатку підключіть ESC"
+            if self.st.phase not in ("idle", "finished"):
+                return "Триває серія прошивки: спочатку завершіть її"
+            uuid, place = self.device["uuid"], self.target
+            b = self.board(self.vehicle)
+            if not (b["active"] and self.known and place and crosses(place, self.place)) or uuid in b["done"]:
+                return "Цей ESC зараз не потребує калібрування"
+            if not ack:
+                return "Підтвердіть, що ланцюг знято й дроти переставлено"
+            self.cancel.clear()
+            err = self.st.start([place], False, self.vehicle, expect=uuid)
+            if err:
+                return err
+            self.phase, self.message, self.note, self.log = "setup", "", "", []
+        threading.Thread(target=self._setup, args=(uuid, place), daemon=True).start()
+        return ""
+
+    def _setup(self, uuid, place):
+        """Веде звичайну серію станції з одного комплекту: підтвердження оператор уже дав на сторінці стенда."""
+        st, sent, ok, err, table = self.st, None, False, "", None
+        while True:
+            time.sleep(0.15)
+            with st.lock:
+                phase, msg, warn = st.phase, st.message, st.warn
+                u = next(x for x in st.units if x["code"] == place)
+                if phase == "unit_done":
+                    ok, err, table = u["status"] == "PASS", u["error"], (st.runner.dev or {}).get("hall_table")
+            if phase == "finished":
+                break
+            if phase == "unit_done":
+                st.post_action("next" if ok else "skip")
+            elif phase == "await_connect" and (msg or self.cancel.is_set()):
+                err = msg or "Зупинено оператором"
+                st.post_action("abort")
+            elif phase == "await_connect" and sent != warn:  # warn: цей UUID раніше був на іншому місці, саме це ми й робимо
+                sent = warn
+                st.post_action("start", {"ack": True})
         try:
+            if ok:
+                run = next((r for r in list_load(self.root, self.vehicle) if r["uuid"] == uuid and r["overall"] == "PASS" and r["hall_swapped"]), None)
+                bad = wires_wrong(table, run["hall_swapped"]) if table and run else ""
+                if bad:
+                    m = self.meta(self.vehicle)
+                    m["plan"].setdefault("bad", {})[uuid] = now_iso()
+                    self.save_meta(self.vehicle, m)
+                    ok, err = False, f"За Холлами {bad}: мотор крутитиметься в інший бік. Вимкніть живлення, перевірте дроти за схемою і повторіть калібрування"
+                elif st.demo:
+                    self.demo_runs.append({"time": now_iso(), "uuid": uuid, "unit": place, "vehicle": self.vehicle, "mode": "full", "overall": "PASS", "vesc_id": VESC_IDS[place]})
+            if ok:
+                self.replan(self.vehicle)  # якщо це був останній мотор, план завершено
+        except Exception as e:
+            ok, err = False, repr(e)
+        self.say(f"Калібрування для місця «{NAMES[place]}»: " + ("пройдено" if ok else err or "помилка"))
+        with self.lock:
+            self.phase, self.device = "idle", None
+            self.message, self.note = ("", f"{NAMES[place]}: відкалібровано, VESC ID {VESC_IDS[place]} записано") if ok else (f"{NAMES[place]}: {err or st.message or 'помилка'}", "")
+
+    def _write_id(self, place, info):
+        n, err, step = VESC_IDS[place], "", False
+        try:
+            step = self.board(self.vehicle)["active"]
             if self.st.demo:
                 time.sleep(0.5)
             else:
                 err = self._write_id_hw(n, info)
             if not err:
                 self.remember_id(info["uuid"], n, True)
+                self.replan(self.vehicle)
         except Exception as e:
             err = repr(e)
         self.say(f"VESC ID {n} ({NAMES[place]}): " + (err or "записано й перевірено"))
@@ -873,6 +1007,8 @@ class LoadStand:
             if not err:
                 self.device = dict(info, vesc_id=n)
                 self.place, self.target, self.known = where[0] or place, where[1] or place, True
+                if step:  # крок розставлення виконано: чекаємо наступний мотор
+                    self.phase, self.device, self.note = "idle", None, f"{NAMES[place]}: {self.note}"
 
     def _write_id_hw(self, n, info):
         """Повний app-конфіг читається з ESC, змінюється лише controller_id, результат звіряється. Повертає текст помилки."""
@@ -932,13 +1068,14 @@ class LoadStand:
         info, err, place, target = None, "", "", ""
         try:
             load = list_load(self.root, self.vehicle)
-            if not self.meta(self.vehicle)["plan"]:
-                self.replan(self.vehicle)
+            self.replan(self.vehicle)
             if self.st.demo:
                 done = {r["place"] for r in load if r["overall"] == "PASS"}
                 ids = self.meta(self.vehicle)["ids"]
                 turn = [x for x in PLACES if x not in done] or [x for x in PLACES if not ids.get(demo_uuid(x), {}).get("written")] or ["FL"]
-                info = {"hw": "75_300_R2", "major": 7, "minor": 0, "uuid": demo_uuid(turn[0])}
+                b = self.board(self.vehicle)
+                left = [x["uuid"] for x in b["analysis"]["moves"] if x["uuid"] not in b["done"]] if b["active"] else []
+                info = {"hw": "75_300_R2", "major": 7, "minor": 0, "uuid": left[0] if left else demo_uuid(turn[0])}
                 info["vesc_id"] = ids.get(info["uuid"], {}).get("id", 48)
                 place, target = self.locate(self.vehicle, info["uuid"])
                 place, target = place or turn[0], target or turn[0]
@@ -1019,6 +1156,8 @@ class LoadStand:
 
     def stop(self):
         self.cancel.set()
+        if self.phase == "setup":
+            return self.st.post_action("stop")
         with self.lock:
             if self.phase == "ready":
                 self.phase, self.device = "idle", None
@@ -1029,7 +1168,10 @@ class LoadStand:
             r = self.runner if self.phase == "running" else None
             poles = r.quick_poles if r and r.quick_poles else 16
             s = r.sample if r else None
-            return {"version": "", "demo": self.st.demo, "phase": self.phase, "vehicle": self.vehicle, "device": self.device, "place": self.place, "target": self.target, "known": self.known,
+            u = next((x for x in self.st.units if x["status"] == "running"), None) if self.phase == "setup" else None
+            return {"setup": {"stage": self.st.stage, "progress": self.st.progress, "steps": [[x["step"], x["status"]] for x in u["steps"]] if u else []} if self.phase == "setup" else None,
+                    "fw": self.st.cfg["fw_version"] if self.st.cfg["fw_mode"] != "skip" else "", "fw_force": self.st.cfg["fw_mode"] == "force",
+                    "version": "", "demo": self.st.demo, "phase": self.phase, "vehicle": self.vehicle, "device": self.device, "place": self.place, "target": self.target, "known": self.known,
                     "note": self.note, "ids": VESC_IDS, "wait": r.wait if r else None,
                     "stage": self.stage, "message": self.message, "cfg": self.cfg, "last": self.last, "root": self.root, "log": self.log[-60:],
                     "other_busy": self.st.phase not in ("idle", "finished"), "poles": poles, "sample": s,
@@ -1044,7 +1186,7 @@ class LoadStand:
     def board(self, vehicle):
         runs = list_load(self.root, vehicle)
         com, m = self.commission(), self.meta(vehicle)
-        where, _, done, active = placement(com, runs, vehicle, m["plan"], m["ids"])
+        where, _, done, active = self.where(vehicle, runs, com, m)
         seen = {}  # останній відомий VESC ID кожного ESC
         for t, u, n in sorted([(r["time"], r["uuid"], r["vesc_id"]) for r in com if r.get("vesc_id") is not None]
                               + [(x["time"], u, x["id"]) for u, x in m["ids"].items()]):
@@ -1055,7 +1197,12 @@ class LoadStand:
                 good.setdefault(r["uuid"], []).append(r)
         units = {p: next((u for u, q in where.items() if q == p), "") for p in PLACES}
         missing = [p for p in PLACES if units[p] not in good]
-        out = {"vehicle": vehicle, "units": {p: {"uuid": u, "run": good[u][0] if u in good else None, "count": len(good.get(u, [])), "vesc_id": seen.get(u)} for p, u in units.items()},
+        lev = level({u: good[u][0] for u in units.values() if u in good})
+        setup = {}  # останнє повне налаштування ESC саме для його місця
+        for r in sorted(com, key=lambda r: r["time"]):
+            if r.get("vehicle") == vehicle and r["mode"] == "full" and r["overall"] == "PASS":
+                setup[r["uuid"]] = (r["unit"], r["time"])
+        out = {"vehicle": vehicle, "units": {p: {"uuid": u, "run": lev.get(u), "setup": setup[u][1] if u in setup and setup[u][0] == p else "", "count": len(good.get(u, [])), "vesc_id": seen.get(u)} for p, u in units.items()},
                "runs": runs, "missing": missing, "analysis": None, "done": sorted(done), "active": active, "raw_units": units, "good": good}
         if not missing:
             out["analysis"] = analyse(units, good, self.cfg["min_gain"], m["plan"]["assign"] if active else None)

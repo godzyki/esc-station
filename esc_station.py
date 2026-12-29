@@ -36,7 +36,7 @@ import esc_load
 import esc_logs
 import updater
 
-VERSION = "1.15.5"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
+VERSION = "1.16.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
@@ -302,6 +302,7 @@ class Station:
         self.thread = None
         self.cfg = dict(DEFAULT_CONFIG)
         self.load_config()
+        self.expect = ""
         self.uuid_map = self.load_units()
         self.reset_units()
         self.phase = "idle"
@@ -498,7 +499,7 @@ class Station:
                         return act, data
 
     # ---------- запуск серии ----------
-    def start(self, codes, quick=False, vehicle=""):
+    def start(self, codes, quick=False, vehicle="", expect=""):
         with self.lock:
             if self.phase not in ("idle", "finished"):
                 return "Серія вже триває"
@@ -518,8 +519,9 @@ class Station:
             self.reset_units()
             self.sel = selected
             self.quick = bool(quick)
+            self.expect = expect  # UUID, если серию ведёт стенд: другой ESC не принимать
             self.vehicle = number
-            self.attempt = 0
+            self.attempt = 1 if expect and self.demo else 0  # демо-сбой RR нужен только в обычной серии
             self.log_lines.clear()
             self.summary_csv = ""
             self.message = self.warn = ""
@@ -573,6 +575,8 @@ class Station:
         if self.demo:
             time.sleep(1.0)
             code = self.units[idx]["code"]
+            if self.expect:
+                return {"hw": self.cfg["hw_name"].split(",")[0], "major": 6, "minor": 5, "uuid": self.expect}, ""
             return {"hw": self.cfg["hw_name"].split(",")[0], "major": 6, "minor": 5, "uuid": f"4200350000000000{code}"}, ""
         try:
             port = ec.find_port(self.cfg["port"] or None, wait=8)
@@ -617,6 +621,8 @@ class Station:
             with self.lock:
                 self.phase, self.message, self.warn = "checking", "", ""
             info, err = self.probe(idx)
+            if not err and self.expect and info["uuid"] != self.expect:
+                err = "Підключено інший ESC, ніж під час перевірки"
             if err:
                 with self.lock:
                     self.message = err
@@ -838,7 +844,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _load_post(self, data):
         cmd, err = self.path.rsplit("/", 1)[-1], ""
-        if cmd in ("identify", "start", "vesc_id") and STATION.updating():
+        if cmd in ("identify", "start", "vesc_id", "setup", "rearrange") and STATION.updating():
             err = UPDATING
         elif cmd == "identify":
             err = LOAD.identify(vehicle_no(data.get("vehicle")))
@@ -848,6 +854,10 @@ class Handler(BaseHTTPRequestHandler):
             err = LOAD.resume()
         elif cmd == "vesc_id":
             err = LOAD.write_id(data.get("place"))
+        elif cmd == "rearrange":
+            err = LOAD.rearrange(vehicle_no(data.get("vehicle")), bool(data.get("on")))
+        elif cmd == "setup":
+            err = LOAD.setup(data.get("ack"))
         elif cmd == "stop":
             LOAD.stop()
         elif cmd == "config":
