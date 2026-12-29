@@ -14,6 +14,7 @@
 повертаються, їх положення перевіряється за Холлами, і лише тоді ESC отримує початкову таблицю та PPM.
 """
 import csv
+import glob
 import io
 import itertools
 import json
@@ -24,7 +25,7 @@ import re
 import struct
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import esc_commission as ec
 import esc_logs
@@ -136,6 +137,38 @@ class LoadRunner(ec.Runner):
         self.energy, self.t0, self.dir, self.duty_set = 0.0, 0.0, 1, 0.0
         self.R = None
         self.vin, self.engaged = 0.0, False
+        self.on_save = lambda stage: None  # станція записує стан на диск: після збою ПК тест можна продовжити
+        self.resume, self.resume_stage = None, ""  # "go" - продовжити перерваний тест, "drop" - лише повернути дроти й налаштування
+
+    SAVED = ("stamp", "side", "hall0", "hall_ref", "mc0", "dev", "quick_poles", "quick_lam", "R", "results", "warnings", "steps", "telemetry", "energy", "app_backup")
+
+    def state(self):
+        return {k: getattr(self, k) for k in self.SAVED}
+
+    def load_state(self, d, mode):
+        for k in self.SAVED:
+            setattr(self, k, d[k])
+        # PPM ще вимкнено, положення дротів невідоме: доки його не перевірено, PPM не вмикати
+        self.resume, self.app_overridden, self.unsafe = mode, True, True
+
+    def resume_run(self, stage):
+        self.on_unsafe(True)
+        ok = self.step("Тест перервано", "FAIL", "розпочато заново") if self.resume == "drop" else True
+        if stage == "swap" and self.resume == "go":
+            try:
+                ok = self._swap_stage()
+            except Exception as e:
+                ok = self.step("Другий етап", "FAIL", repr(e))
+        return self._back_stage() and ok
+
+    def _ensure_app_off(self):
+        """Після перерви: PPM мав лишитися вимкненим, але перевіряємо, перш ніж крутити мотор."""
+        self.disconnect()
+        path = os.path.join(self.a.out, f"app_check_{self.stamp}.xml")
+        ok, log = ec.vesc_tool(self.a.vesc_tool, self.port, "--getAppConf", path)
+        if ok and os.path.exists(path) and ec.read_flat_xml(path).get("app_to_use") == "0":
+            return True
+        return self.step("Вимкнення PPM", "FAIL", "після перерви PPM на ESC увімкнено або не читається. Почніть тест заново " + ("" if ok else log[-200:]))
 
     def params(self):
         rb = self.readback_mc("load") or {}
@@ -254,6 +287,8 @@ class LoadRunner(ec.Runner):
         table = self._wires("swap")
         if not table:
             return self.step("Перестановка дротів", "FAIL", "зупинено оператором")
+        if self.resume and not self._ensure_app_off():
+            return False
         if not self._write_hall(table, "Холли для переставлених дротів", "hall_swap"):
             return False
         self.dev["hall_swapped"] = table
@@ -261,9 +296,10 @@ class LoadRunner(ec.Runner):
         return self._stage_run()
 
     def _back_stage(self):
+        self.on_save("back")
         self.cancel.clear()  # «СТОП» під час другого етапу не скасовує повернення дротів
         if not self._wires("back"):
-            return self.step("Повернення дротів", "FAIL", "не перевірено, PPM на ESC лишено вимкненим. Підключіть дроти за схемою для цього місця і пройдіть повну прошивку та налаштування")
+            return self.step("Повернення дротів", "FAIL", "не перевірено, PPM на ESC лишено вимкненим. Продовжіть цей тест, щоб повернути дроти, або підключіть їх за схемою і пройдіть повну прошивку та налаштування")
         if not self._write_hall(self.hall0, "Повернення таблиці Холла", "hall_back"):
             return False
         bad = self._verify_mc()
@@ -278,6 +314,7 @@ class LoadRunner(ec.Runner):
             return False
         if not self.swap:
             return True
+        self.on_save("swap")
         self.on_unsafe(True)
         self.unsafe = True
         try:
@@ -454,7 +491,7 @@ class LoadRunner(ec.Runner):
         os.makedirs(self.a.out, exist_ok=True)
         ec.LOG_DIR = self.a.out
         try:
-            for label, st in self.stages():
+            for label, st in [("Продовження тесту", lambda: self.resume_run(self.resume_stage))] if self.resume else self.stages():
                 if self.cancel.is_set():
                     self.step("Зупинено оператором", "FAIL", "")
                     break
@@ -560,6 +597,14 @@ class SimVesc:
 
 class DemoLoadRunner(LoadRunner):
     clock = SimClock
+    wires = 1
+
+    def _ensure_app_off(self):
+        return True
+
+    def restore_app(self):
+        self.app_overridden = False
+        return True
 
     def stages(self):
         return [("Ідентифікація", self.ident), ("Перевірка Холлів", self.hall_base), ("Старт", self.run_load)]
@@ -793,6 +838,7 @@ class LoadStand:
         self.phase, self.vehicle, self.device, self.place, self.known = "idle", "", None, "", False
         self.stage = self.message = self.note = self.target = ""
         self.runner, self.last, self.log = None, None, []
+        self.run_uuid = self.gate = ""
         self.demo_runs = []  # демо: калібрування під час розставлення
         self.cfg = dict(DEFAULTS)
         try:
@@ -814,6 +860,9 @@ class LoadStand:
 
     def commission(self):
         return list(self.demo_runs) if self.st.demo else esc_logs.list_runs(self.resolve(self.st.cfg["out"]))
+
+    def demo_done(self, vehicle, place, uuid):
+        self.demo_runs.append({"time": now_iso(), "uuid": uuid, "unit": place, "vehicle": vehicle, "mode": "full", "overall": "PASS", "vesc_id": VESC_IDS[place]})
 
     # --- пам'ять про борт: план перестановки та записані VESC ID ---
     def meta(self, vehicle):
@@ -868,7 +917,110 @@ class LoadStand:
             m["unsafe"][uuid] = now_iso()
         self.save_meta(self.vehicle, m)
 
+    # --- перервані тести: reports_load/<борт>/active/<uuid>.json ---
+    # stage: first - перший етап не завершено (дроти на місці, PPM міг лишитися вимкненим); swap - лишився другий етап; back - лишилось повернути дроти
+    def journals(self, vehicle):
+        """Перервані тести борта. Після повного налаштування ESC журнал уже не потрібен."""
+        com, out = self.commission(), []
+        for path in glob.glob(os.path.join(self.root, vehicle, "active", "*.json")):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    j = json.load(f)
+                j["path"] = path
+                if self.phase == "running" and self.vehicle == vehicle and self.run_uuid == j["uuid"]:
+                    continue
+                if any(r["uuid"] == j["uuid"] and r["mode"] == "full" and r["overall"] == "PASS" and r["time"] >= j["time"] for r in com):
+                    os.remove(path)
+                    continue
+                out.append(j)
+            except (OSError, ValueError, KeyError) as e:
+                self.say(f"Журнал перерваного тесту не читається: {path}: {e!r}")
+        return sorted(out, key=lambda j: j["time"], reverse=True)
+
+    def journal(self, vehicle, uuid):
+        return next((j for j in self.journals(vehicle) if j["uuid"] == uuid), None)
+
+    def save_journal(self, j):
+        path = os.path.join(self.root, j["vehicle"], "active", j["uuid"] + ".json")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(dict(j, time=now_iso()), f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            self.say(f"Не вдалося записати журнал тесту, після збою його не вийде продовжити: {e!r}")
+
+    def saved_app(self, j):
+        """app-конфіг ESC до перерваного тесту."""
+        if not j:
+            return ""
+        own = glob.glob(os.path.join(self.root, j["vehicle"], j["id"], "app_backup_*.xml"))
+        return next((p for p in [j.get("app_saved")] + own if p and os.path.isfile(p)), "")
+
+    def calibrated(self, vehicle):
+        """uuid -> (сторона, час) для ESC, останнє повне налаштування яких на цьому борту пройдене. На іншій стороні воно недійсне."""
+        out = {}
+        for r in sorted(self.commission(), key=lambda r: r["time"]):
+            if r.get("vehicle") == vehicle and r["mode"] == "full" and r["uuid"]:
+                out[r["uuid"]] = (side_of(r["unit"]), r["time"]) if r["overall"] == "PASS" and r["unit"] else None
+        return {u: x for u, x in out.items() if x}
+
+    def not_ready(self, vehicle, uuid, place):
+        x = self.calibrated(vehicle).get(uuid)
+        return "" if x and x[0] == side_of(place) else "Цей ESC ще не відкалібровано для його місця на цьому борту. Спочатку пройдіть прошивку та калібрування"
+
+    def unfinished(self):
+        """Що пропонувати на початку роботи: перервані тести, розпочаті розставлення, борт із неповним набором тестів."""
+        out, newest = [], ("", "")
+        for v in self.vehicles():
+            js = self.journals(v)
+            for j in js:
+                out.append({"kind": "load", "vehicle": v, "uuid": j["uuid"], "place": j["place"], "stage": j["stage"], "time": j["time"]})
+            m, runs = self.meta(v), list_load(self.root, v)
+            b = self.board(v) if m["plan"] and m["plan"].get("started") else None
+            if b and b["active"]:
+                out.append({"kind": "plan", "vehicle": v, "done": len(b["done"]), "total": len(b["analysis"]["moves"]) if b["analysis"] and not b["analysis"].get("error") else 0, "time": m["plan"]["started"]})
+            last = max((r["time"] for r in runs if r["time"] >= m.get("since", "")), default="")
+            newest = max(newest, (last, v))
+        if newest[0] and not any(x["vehicle"] == newest[1] for x in out):
+            b = self.board(newest[1])
+            if b["missing"]:
+                out.append({"kind": "board", "vehicle": newest[1], "missing": b["missing"], "time": newest[0]})
+        return sorted(out, key=lambda x: x["time"], reverse=True)
+
+    def restart(self, vehicle):
+        """Випробувати борт заново: попередні тести лишаються в історії, але в порівнянні участі не беруть."""
+        with self.lock:
+            if not vehicle or self.busy() or self.phase == "setup":
+                return "Стенд зайнятий"
+            m = self.meta(vehicle)
+            if m["plan"] and m["plan"].get("started") or self.journals(vehicle):
+                return "Спочатку завершіть перерваний тест або розставлення моторів цього борту"
+            m["since"], m["plan"] = now_iso(), None
+            self.save_meta(vehicle, m)
+        return ""
+
+    def proceed(self, vehicle, uuid, fresh):
+        """Продовжити перерваний тест із дротами або (fresh) лише повернути ESC у початковий стан."""
+        with self.lock:
+            if self.phase not in ("idle", "ready"):
+                return "Стенд зайнятий"
+            if self.st.phase not in ("idle", "finished"):
+                return "Триває серія прошивки: спочатку завершіть її"
+            j = self.journal(vehicle, uuid)
+            if not j or j["stage"] == "first":
+                return "Немає що продовжувати: повторіть тест цього мотора"
+            if not self.st.demo and not os.path.isfile(j["state"].get("app_backup") or ""):
+                return "Не знайдено збережені налаштування PPM цього ESC. Підключіть дроти за схемою і пройдіть повну прошивку та калібрування"
+            self.vehicle = vehicle
+            return self._launch(j["state"]["dev"], j["place"], j["swap"], j, "drop" if fresh else "go")
+
     def blocked(self, uuid):
+        j = self.journal(self.vehicle, uuid)
+        if j and j["stage"] != "first":
+            return f"Тест цього ESC ({NAMES[j['place']].lower()}) перервано з переставленими дротами: спочатку завершіть його"
         t = self.meta(self.vehicle)["unsafe"].get(uuid)
         if not t or self.st.demo or any(r["uuid"] == uuid and r["mode"] == "full" and r["overall"] == "PASS" and r["time"] >= t for r in self.commission()):
             return ""
@@ -976,7 +1128,7 @@ class LoadStand:
                     self.save_meta(self.vehicle, m)
                     ok, err = False, f"За Холлами {bad}: мотор крутитиметься в інший бік. Вимкніть живлення, перевірте дроти за схемою і повторіть калібрування"
                 elif st.demo:
-                    self.demo_runs.append({"time": now_iso(), "uuid": uuid, "unit": place, "vehicle": self.vehicle, "mode": "full", "overall": "PASS", "vesc_id": VESC_IDS[place]})
+                    self.demo_done(self.vehicle, place, uuid)
             if ok:
                 self.replan(self.vehicle)  # якщо це був останній мотор, план завершено
         except Exception as e:
@@ -1092,9 +1244,13 @@ class LoadStand:
                     if place and info["vesc_id"] is not None:
                         self.remember_id(info["uuid"], info["vesc_id"], False)
                     err = self.blocked(info["uuid"])
+                    if err and self.journal(self.vehicle, info["uuid"]):
+                        info = None  # сторінка запропонує продовжити перерваний тест
         except Exception as e:
             err = repr(e)
+        gate = self.not_ready(self.vehicle, info["uuid"], place) if info else ""
         with self.lock:
+            self.gate = gate
             self.device, self.message, self.place, self.target, self.known = info, err, place, target, bool(place)
             self.phase = "ready" if info else "idle"
 
@@ -1112,21 +1268,43 @@ class LoadStand:
                 return self.blocked(self.device["uuid"])
             if not acks:
                 return "Підтвердіть готовність стенда"
-            c, info = self.st.cfg, self.device
-            out = os.path.join(self.root, self.vehicle, f"{datetime.now():%Y%m%d_%H%M%S}_{place}_{info['uuid'][-8:]}")
-            tool = self.tool_for(f"{info['major']}.{info['minor']:02d}", c["vesc_tool"])
-            if not self.st.demo and not os.path.isfile(self.resolve(tool)):
-                return f"Не знайдено VESC Tool: {self.resolve(tool)}"
-            argv = ["--vesc-tool", self.resolve(tool), "--mc-xml", self.resolve(c["mc_xml"]), "--app-xml", self.resolve(c["app_xml"]), "--out", out,
-                    "--yes", "--quick", "--vehicle", self.vehicle, "--hw-name", c["hw_name"]] + (["--port", c["port"]] if c["port"] else [])
-            self.cancel.clear()
-            self.log = []
-            self.runner = (DemoLoadRunner if self.st.demo else LoadRunner)(
-                ec.build_parser().parse_args(argv), dict(self.cfg), place, bool(swap), on_log=self.say, on_stage=self._stage, cancel=self.cancel)
-            self.runner.stamp = os.path.basename(out)[:15]
-            self.runner.on_unsafe = lambda flag, u=info["uuid"]: self.mark_unsafe(u, flag)
-            self.phase, self.place, self.message = "running", place, ""
-        threading.Thread(target=self._run, args=(info["uuid"], out), daemon=True).start()
+            err = self.not_ready(self.vehicle, self.device["uuid"], place)
+            if err:
+                return err
+            return self._launch(self.device, place, bool(swap))
+
+    def _launch(self, info, place, swap, j=None, mode=None):
+        """Новий прогін або (j, mode) продовження перерваного. Викликати під self.lock."""
+        c, uuid = self.st.cfg, info["uuid"]
+        t = datetime.now()
+        while True:  # папка завжди нова: у старій можуть лежати збережені налаштування PPM перерваного тесту
+            rid = j["id"] if j else f"{t:%Y%m%d_%H%M%S}_{place}_{uuid[-8:]}"
+            out = os.path.join(self.root, self.vehicle, rid)
+            if j or not os.path.exists(out):
+                break
+            t += timedelta(seconds=1)
+        tool = self.tool_for(f"{info['major']}.{info['minor']:02d}", c["vesc_tool"])
+        if not self.st.demo and not os.path.isfile(self.resolve(tool)):
+            return f"Не знайдено VESC Tool: {self.resolve(tool)}"
+        argv = ["--vesc-tool", self.resolve(tool), "--mc-xml", self.resolve(c["mc_xml"]), "--app-xml", self.resolve(c["app_xml"]), "--out", out,
+                "--yes", "--quick", "--vehicle", self.vehicle, "--hw-name", c["hw_name"]] + (["--port", c["port"]] if c["port"] else [])
+        r = (DemoLoadRunner if self.st.demo else LoadRunner)(
+            ec.build_parser().parse_args(argv), dict(j["cfg"] if j else self.cfg), place, swap, on_log=self.say, on_stage=self._stage, cancel=self.cancel)
+        r.stamp = rid[:15]
+        r.on_unsafe = lambda flag: self.mark_unsafe(uuid, flag)
+        saved = self.saved_app(None if j else self.journal(self.vehicle, uuid))  # перший етап перервано: на ESC міг лишитися NoApp
+        head = {"vehicle": self.vehicle, "uuid": uuid, "place": place, "swap": swap, "id": rid, "cfg": r.c, "app_saved": saved}
+        r.on_save = lambda stage: self.save_journal(dict(head, stage=stage, state=r.state()))
+        if j:
+            r.load_state(j["state"], mode)
+            r.resume_stage = j["stage"]
+        else:
+            r.app_saved = saved
+            self.save_journal(dict(head, stage="first"))
+        self.cancel.clear()
+        self.log, self.runner, self.run_uuid = [], r, uuid
+        self.phase, self.place, self.device, self.message, self.note, self.last = "running", place, info, "", "", None
+        threading.Thread(target=self._run, args=(uuid, out), daemon=True).start()
         return ""
 
     def _stage(self, text):
@@ -1147,6 +1325,10 @@ class LoadStand:
             with self.lock:
                 self.message = f"Помилка: {e!r}"
         try:
+            if not r.app_overridden and not r.unsafe and (not r.app_saved or r.app_backup):  # ESC у початковому стані: продовжувати нічого
+                path = os.path.join(self.root, self.vehicle, "active", uuid + ".json")
+                if os.path.exists(path):
+                    os.remove(path)
             if r.overall:
                 self.replan(self.vehicle)
         except Exception as e:
@@ -1175,7 +1357,7 @@ class LoadStand:
                     "note": self.note, "ids": VESC_IDS, "wait": r.wait if r else None,
                     "stage": self.stage, "message": self.message, "cfg": self.cfg, "last": self.last, "root": self.root, "log": self.log[-60:],
                     "other_busy": self.st.phase not in ("idle", "finished"), "poles": poles, "sample": s,
-                    "energy_kj": round(r.energy / 1000, 1) if r else 0, "live": thin(list(r.telemetry), 300) if r else []}
+                    "energy_kj": round(r.energy / 1000, 1) if r else 0, "not_ready": self.gate if self.phase == "ready" else "", "live": thin(list(r.telemetry), 300) if r else []}
 
     def vehicles(self):
         names = {r["vehicle"] for r in self.commission() if r.get("vehicle")}
@@ -1193,17 +1375,17 @@ class LoadStand:
             seen[u] = n
         good = {}
         for r in runs:
-            if r["overall"] == "PASS":
+            if r["overall"] == "PASS" and r["time"] >= m.get("since", ""):
                 good.setdefault(r["uuid"], []).append(r)
         units = {p: next((u for u, q in where.items() if q == p), "") for p in PLACES}
         missing = [p for p in PLACES if units[p] not in good]
         lev = level({u: good[u][0] for u in units.values() if u in good})
-        setup = {}  # останнє повне налаштування ESC саме для його місця
-        for r in sorted(com, key=lambda r: r["time"]):
-            if r.get("vehicle") == vehicle and r["mode"] == "full" and r["overall"] == "PASS":
-                setup[r["uuid"]] = (r["unit"], r["time"])
-        out = {"vehicle": vehicle, "units": {p: {"uuid": u, "run": lev.get(u), "setup": setup[u][1] if u in setup and setup[u][0] == p else "", "count": len(good.get(u, [])), "vesc_id": seen.get(u)} for p, u in units.items()},
+        cal = self.calibrated(vehicle)
+        out = {"vehicle": vehicle, "units": {p: {"uuid": u, "run": lev.get(u), "setup": cal[u][1] if u in cal and cal[u][0] == side_of(p) else "", "count": len(good.get(u, [])), "vesc_id": seen.get(u)} for p, u in units.items()},
                "runs": runs, "missing": missing, "analysis": None, "done": sorted(done), "active": active, "raw_units": units, "good": good}
+        out["uncal"] = [p for p in PLACES if not out["units"][p]["setup"]]
+        out["unfinished"] = [{"uuid": j["uuid"], "place": j["place"], "stage": j["stage"], "time": j["time"],
+                              "results": j.get("state", {}).get("results", [])} for j in self.journals(vehicle)]
         if not missing:
             out["analysis"] = analyse(units, good, self.cfg["min_gain"], m["plan"]["assign"] if active else None)
         return out

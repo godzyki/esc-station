@@ -76,6 +76,10 @@ details summary{cursor:pointer;font-weight:600}
 .frm label{font-size:13.5px;color:var(--muted)}
 input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);width:100%}
 .veh{display:flex;align-items:center;gap:6px;margin:4px 0} .veh span,.veh input[type=text]{font-size:24px;font-weight:600} .veh input[type=text]{width:120px;letter-spacing:3px}
+main.home{grid-template-columns:1fr;max-width:940px} header{flex-wrap:wrap} [hidden]{display:none!important}
+.hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-top:16px}
+.hcard{text-align:left;padding:18px;border-radius:12px;display:flex;flex-direction:column;gap:6px} .hcard b{font-size:17px} .hcard span{color:var(--muted);font-size:13.5px} .hcard:hover{border-color:var(--accent)}
+.banner .btns{margin-top:10px}
 .err{color:var(--bad);font-weight:600;margin-top:10px}
 </style>
 </head>
@@ -84,6 +88,7 @@ input[type=text],input[type=number],select{font:inherit;padding:7px 10px;border:
   <div><h1>Станція прошивки та тесту ESC</h1><div class="sub" id="hsub"></div></div>
   <span id="demo" class="demo" style="display:none">ДЕМО</span>
   <span class="sp"></span>
+  <button id="btnHome">Головна</button>
   <a href="/load" target="_blank"><button type="button" tabindex="-1">Навантажувальний стенд</button></a>
   <a href="/logs" target="_blank"><button type="button" tabindex="-1">Історія тестів</button></a>
   <button id="btnUpd" class="primary" hidden></button>
@@ -163,6 +168,41 @@ function fwHtml(){
   const how=c.fw_mode==="auto"?"лише якщо на ESC інша версія або плата":"завжди";
   const src=t&&!t.version?" Версію з файлу визначити не вдалося, взято з налаштувань.":"";
   return `<div class="banner run"><b>Шиємо на ${esc(c.fw_version)} · ${esc(c.fw_hw_name)}</b><div class="d">${esc(c.fw)} — ${how}.${src}<br>VESC Tool: ${esc(c.vesc_tool)}</div></div>`;
+}
+
+// ---------- стартовий екран ----------
+const args=new URLSearchParams(location.search), PLN={FL:"передній лівий",FR:"передній правий",RL:"задній лівий",RR:"задній правий"};
+let home=!args.has("calibrate"), unf=null, unfErr="";
+if(!home){vehicle=(args.get("calibrate")||"").replace(/\D/g,"").slice(0,4);const u=(args.get("units")||"").split(",").filter(x=>PLN[x]);if(u.length)selected=u;history.replaceState(null,"","/");}
+async function loadUnf(){try{unf=await (await fetch("/api/load/unfinished")).json();}catch(e){unf=[];}render();}
+function unfText(x){
+  const L=a=>a.map(c=>PLN[c]).join(", ");
+  if(x.kind==="series") return [`Борт ${x.vehicle}: ${x.quick?"швидкий тест":"калібрування"} не завершено`,`Готово ${x.done.length} з ${x.codes.length}. Лишилось: ${L(x.left)}.`,"Почати заново"];
+  if(x.kind==="load") return [`Борт ${x.vehicle}: тест під навантаженням не завершено`,`${PLN[x.place][0].toUpperCase()+PLN[x.place].slice(1)}: ${x.stage==="first"?"перервано на першому етапі, мотор треба випробувати ще раз":x.stage==="swap"?"перший етап збережено, лишився другий":"лишилося повернути дроти й увімкнути PPM"}.`,x.stage==="first"?"":"Почати заново"];
+  if(x.kind==="plan") return [`Борт ${x.vehicle}: розставлення моторів не завершено`,`Зроблено кроків: ${x.done} з ${x.total}.`,""];
+  return [`Борт ${x.vehicle}: випробувано ${4-x.missing.length} з 4 моторів`,`Далі: ${L(x.missing)}.`,"Почати заново"];
+}
+function panelHome(){
+  const card=(id,t,d)=>`<button class="hcard" id="${id}"><b>${t}</b><span>${d}</span></button>`;
+  return `<h2>Що робимо?</h2>${unfErr?`<div class="err">${esc(unfErr)}</div>`:""}
+  ${(unf||[]).map((x,i)=>{const [t,d,f]=unfText(x);return `<div class="banner warn"><b>${esc(t)}</b><div class="d">${esc(d)} <span class="small">${esc(x.time.slice(0,16))}</span></div><div class="btns"><button class="primary" data-go="${i}">Продовжити</button>${f?`<button data-new="${i}">${f}</button>`:""}${x.kind==="series"?`<button data-drop="${i}">Прибрати</button>`:""}</div></div>`;}).join("")}
+  <div class="hgrid">${card("hCal","Калібрувати","Прошивка, налаштування й калібрування чотирьох моторів. Без ланцюга, з цього починається новий борт.")}${card("hLoad","Тестувати під навантаженням","Стенд із ланцюгом: порівняння моторів, розставлення і підсумок борту. Після калібрування.")}${card("hLogs","Переглянути звіти","Історія прогонів, графіки й таблиці за номером борту.")}</div>`;
+}
+async function goUnf(x,fresh){
+  unfErr="";
+  if(x.kind==="series"){const r=await post("/api/series",{fresh});if(r.ok){home=false;unf=null;}else unfErr=r.error;$("panel").dataset.h="";return poll1();}
+  if(fresh&&x.kind==="board"){if(!confirm(`Почати випробування борту ${x.vehicle} заново? Попередні тести лишаться в історії, але в порівнянні не враховуватимуться.`))return;
+    const r=await post("/api/load/restart",{vehicle:x.vehicle});if(!r.ok){unfErr=r.error;$("panel").dataset.h="";return render();}}
+  if(fresh&&x.kind==="load"){if(!confirm("Результати першого етапу цього мотора не буде враховано. Станція спершу допоможе повернути дроти. Почати заново?"))return;
+    const r=await post("/api/load/proceed",{vehicle:x.vehicle,uuid:x.uuid,fresh:true});if(!r.ok){unfErr=r.error;$("panel").dataset.h="";return render();}}
+  location.href="/load?vehicle="+x.vehicle;
+}
+function bindHome(){
+  const on=(i,f)=>{if($(i))$(i).onclick=f;};
+  on("hCal",()=>{home=false;render();}); on("hLoad",()=>location.href="/load"); on("hLogs",()=>location.href="/logs");
+  document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>goUnf(unf[b.dataset.go],false));
+  document.querySelectorAll("[data-new]").forEach(b=>b.onclick=()=>goUnf(unf[b.dataset.new],true));
+  document.querySelectorAll("[data-drop]").forEach(b=>b.onclick=async()=>{const x=unf[b.dataset.drop];if(!confirm(x.quick?"Прибрати нагадування? На ESC, який тестувався останнім, керування (PPM) могло лишитися вимкненим. Продовження поверне його саме.":"Прибрати нагадування? Недокалібрований ESC доведеться пройти окремо."))return;await post("/api/series",{drop:true});loadUnf();});
 }
 
 function panelIdle(){
@@ -284,10 +324,13 @@ function render(){
   $("hsub").textContent=`${S.cfg.fw_hw_name||S.cfg.hw_name} · fw ${S.cfg.fw_version} · станція ${S.version}${S.vehicle?` · борт ${S.vehicle}`:""}`;
   renderUnits();
   const ph=S.phase;
-  const html=ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
+  if(ph!=="idle"&&ph!=="finished")home=false;
+  $("btnHome").hidden=home||!["idle","finished"].includes(ph); $("units").hidden=home; document.querySelector(".logbox").hidden=home; document.querySelector("main").classList.toggle("home",home);
+  if(home&&unf===null){unf=[];loadUnf();}
+  const html=home?panelHome():ph==="idle"?panelIdle():ph==="await_connect"?panelConnect():ph==="checking"?panelChecking()
     :ph==="running"?panelRunning():ph==="unit_done"?panelDone():panelFinished();
   // перемальовуємо панель лише якщо змінився вміст (щоб не збивати фокус і галочки)
-  if($("panel").dataset.h!==html){$("panel").innerHTML=html;$("panel").dataset.h=html;bind();}
+  if($("panel").dataset.h!==html){$("panel").innerHTML=html;$("panel").dataset.h=html;bind();bindHome();}
   const pre=$("log"), atEnd=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-30;
   const txt=S.log.join("\n"); if(pre.textContent!==txt){pre.textContent=txt; if(atEnd)pre.scrollTop=pre.scrollHeight;}
 }
@@ -349,6 +392,7 @@ $("tPick").onclick=async()=>{ $("tPick").disabled=true; $("terr").textContent="�
   try{ const r=await post("/api/tool_pick"); if(r.path)$("tpath").value=r.path; $("terr").textContent=""; }catch(e){ $("terr").textContent="Вікно вибору не відкрилося: впишіть шлях вручну"; } $("tPick").disabled=false; };
 $("tSave").onclick=async()=>{ const r=await post("/api/tool_set",{path:$("tpath").value}); $("terr").textContent=r.error||""; poll1(); };
 $("tLater").onclick=()=>{toolLater=true;poll1();};
+$("btnHome").onclick=()=>{home=true;unf=null;unfErr="";render();};
 $("btnUpd").onclick=$("uIns").onclick=installUpd; $("uChk").onclick=()=>post("/api/update_check").then(poll1);
 $("btnSet").onclick=()=>{ if(!S)return; if(!["idle","finished"].includes(S.phase)){alert("Налаштування можна змінювати лише поза серією");return;} openSettings(); };
 $("sCancel").onclick=()=>$("modal").classList.remove("on");
@@ -356,6 +400,7 @@ $("sSave").onclick=async()=>{
   const body={}; document.querySelectorAll("#frm [data-k]").forEach(e=>{body[e.dataset.k]=e.type==="checkbox"?e.checked:e.value;});
   const r=await post("/api/config",body); if(r.ok){$("modal").classList.remove("on");} else {$("serr").textContent=r.error||"Помилка";}
 };
+onpageshow=e=>{if(e.persisted)unf=null;};
 poll();
 </script>
 </body>

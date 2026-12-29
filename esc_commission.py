@@ -329,6 +329,7 @@ class Runner:
         self.config_loaded = False  # s3 записал XML: значит, в конце нужно вернуть лимиты тока
         self.final_limits_done = False
         self.app_backup = None      # быстрый тест: копия текущего app-конфига для возврата
+        self.app_saved = ""         # app-конфиг, сохранённый прерванным тестом этого же ESC: сейчас на ESC мог остаться NoApp
         self.quick_poles = None     # быстрый тест: полюса/flux читаются из самого ESC
         self.quick_lam = None
         self.test_steps = []        # по каждой ступени: обороты, макс/средний ток
@@ -592,6 +593,8 @@ class Runner:
                 return self.step("Застосунок на час тесту", "SKIP",
                                  f"не вдалося прочитати app-конфіг, залишено як є (PPM може заважати): {logb[-200:]}")
             self.app_backup = bpath
+            if self.app_saved and os.path.isfile(self.app_saved) and read_flat_xml(bpath).get("app_to_use") == "0":
+                self.app_backup = self.app_saved
         ok, log = vesc_tool(self.a.vesc_tool, self.port, "--setAppConf", path)
         if ok:
             self.app_overridden = True

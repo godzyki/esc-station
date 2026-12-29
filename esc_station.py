@@ -11,6 +11,7 @@
 """
 import argparse
 import csv
+import glob
 import json
 import os
 import re
@@ -36,7 +37,7 @@ import esc_load
 import esc_logs
 import updater
 
-VERSION = "1.16.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
+VERSION = "1.17.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
@@ -51,6 +52,7 @@ UI_PATH = os.path.join(RES, "station_ui.html")
 LOGS_UI_PATH = os.path.join(RES, "station_logs.html")
 LOAD_UI_PATH = os.path.join(RES, "station_load.html")
 WIRING_JS_PATH = os.path.join(RES, "station_wiring.js")
+SERIES_PATH = os.path.join(BASE, CONF_DIR, "series.json")  # незавершённая серия: удаляется, когда серия закончилась
 LOAD_CONFIG_PATH = os.path.join(BASE, CONF_DIR, "load_config.json")
 
 UNITS = [  # порядок обхода
@@ -498,8 +500,52 @@ class Station:
                     if act in allowed or act == "abort":
                         return act, data
 
+    # ---------- незавершённая серия ----------
+    def series_path(self):
+        return SERIES_PATH.replace("series", "series_demo") if self.demo else SERIES_PATH
+
+    def series(self):
+        """Серия, прерванная сбоем: {"vehicle", "quick", "codes", "left", "time"} или None."""
+        if self.phase not in ("idle", "finished"):
+            return None
+        try:
+            with open(self.series_path(), encoding="utf-8") as f:
+                d = json.load(f)
+            d["left"] = [c for c in d["codes"] if c not in d["done"]]
+            return d if d["left"] and vehicle_no(d["vehicle"]) else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def save_series(self, **kw):
+        if self.expect:  # серию ведёт стенд, у него свой журнал
+            return
+        self.series_now.update(kw, time=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        try:
+            path = self.series_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(self.series_now, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            self.log(f"Не вдалося записати журнал серії: {e!r}")
+
+    def drop_series(self):
+        try:
+            os.remove(self.series_path())
+        except OSError:
+            pass
+
+    def resume_series(self, fresh):
+        d = self.series()
+        if not d:
+            return "Незавершеної серії немає"
+        app = d.get("app")  # быстрый тест прерван: на ESC мог остаться NoApp, исходный app-конфиг лежит в папке прогона
+        return self.start(d["codes"] if fresh else d["left"], d["quick"], d["vehicle"], app=app)
+
     # ---------- запуск серии ----------
-    def start(self, codes, quick=False, vehicle="", expect=""):
+    def start(self, codes, quick=False, vehicle="", expect="", app=None):
         with self.lock:
             if self.phase not in ("idle", "finished"):
                 return "Серія вже триває"
@@ -521,6 +567,9 @@ class Station:
             self.quick = bool(quick)
             self.expect = expect  # UUID, если серию ведёт стенд: другой ESC не принимать
             self.vehicle = number
+            self.series_app = app
+            self.series_now = {"vehicle": number, "quick": self.quick, "codes": [self.units[i]["code"] for i in selected], "done": [], "app": app}
+            self.save_series()
             self.attempt = 1 if expect and self.demo else 0  # демо-сбой RR нужен только в обычной серии
             self.log_lines.clear()
             self.summary_csv = ""
@@ -563,6 +612,7 @@ class Station:
                     break
                 if res == "abort":
                     break
+                self.save_series(done=self.series_now["done"] + [self.units[i]["code"]])
         except Exception as e:  # не оставляем интерфейс в подвешенном состоянии
             self.log(f"Внутрішня помилка: {e!r}")
             with self.lock:
@@ -690,6 +740,10 @@ class Station:
 
         hooks = dict(on_log=self.log, on_step=on_step, on_stage=on_stage, on_progress=on_progress, cancel=self.cancel)
         runner = DemoRunner(args, u["code"], self.attempt, **hooks) if self.demo else ec.Runner(args, **hooks)
+        if self.quick:
+            app = self.series_app if self.series_app and self.series_app["uuid"] == info["uuid"] else None
+            runner.app_saved = saved = next((p for p in [app["file"]] + sorted(glob.glob(os.path.join(app["out"], "app_backup_*.xml"))) if p and os.path.isfile(p)), "") if app else ""
+            self.save_series(app={"uuid": info["uuid"], "out": out_dir, "file": saved})
         with self.lock:
             self.runner, self.phase, u["status"] = runner, "running", "running"
             self.log(f"Борт {self.vehicle}, запуск: {'ШВИДКИЙ ТЕСТ (без прошивки та налаштувань)' if self.quick else 'прошивка ' + ('буде залита' if fw_arg else 'не потрібна')}")
@@ -719,6 +773,8 @@ class Station:
                 u["uuid"] = dev["uuid"]
                 if ok:
                     self.uuid_map[u["code"]] = dev["uuid"]
+                    if self.demo and not self.quick and not self.expect:
+                        LOAD.demo_done(self.vehicle, u["code"], dev["uuid"])
             if "major" in dev:
                 u["fw"] = f"{dev['major']}.{dev['minor']:02d}"
             m = dev.get("motor")
@@ -736,6 +792,8 @@ class Station:
     def finish_series(self):
         with self.lock:
             self.phase, self.current, self.stage, self.progress = "finished", -1, "", ""
+            if not self.expect:
+                self.drop_series()
             path = os.path.join(self.run_dir or resolve(self.cfg["out"]), "station_summary.csv")
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -829,6 +887,10 @@ class Handler(BaseHTTPRequestHandler):
         veh, js = vehicle_no(q.get("vehicle")), lambda d: self._send(200, json.dumps(d, ensure_ascii=False))
         if url.path == "/api/load/state":
             return js(LOAD.state())
+        if url.path == "/api/load/unfinished":
+            s = STATION.series()
+            busy = STATION.phase not in ("idle", "finished") or LOAD.phase not in ("idle", "ready")
+            return js([] if busy else ([dict(s, kind="series")] if s else []) + LOAD.unfinished())
         if url.path == "/api/load/vehicles":
             return js(LOAD.vehicles())
         if veh and url.path == "/api/load/board":
@@ -844,7 +906,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _load_post(self, data):
         cmd, err = self.path.rsplit("/", 1)[-1], ""
-        if cmd in ("identify", "start", "vesc_id", "setup", "rearrange") and STATION.updating():
+        if cmd in ("identify", "start", "vesc_id", "setup", "rearrange", "proceed", "restart") and STATION.updating():
             err = UPDATING
         elif cmd == "identify":
             err = LOAD.identify(vehicle_no(data.get("vehicle")))
@@ -854,6 +916,10 @@ class Handler(BaseHTTPRequestHandler):
             err = LOAD.resume()
         elif cmd == "vesc_id":
             err = LOAD.write_id(data.get("place"))
+        elif cmd == "proceed":
+            err = LOAD.proceed(vehicle_no(data.get("vehicle")), data.get("uuid"), bool(data.get("fresh")))
+        elif cmd == "restart":
+            err = LOAD.restart(vehicle_no(data.get("vehicle")))
         elif cmd == "rearrange":
             err = LOAD.rearrange(vehicle_no(data.get("vehicle")), bool(data.get("on")))
         elif cmd == "setup":
@@ -870,7 +936,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if self.path in ("/", "/index.html"):
+        if url.path in ("/", "/index.html"):
             self._page(UI_PATH)
         elif url.path == "/wiring.js":
             try:
@@ -929,6 +995,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps({"ok": False, "error": "Налаштування не можна змінювати під час серії"}))
         elif self.path == "/api/start":
             err = st.start(data.get("units") or [], data.get("quick", False), data.get("vehicle", ""))
+            self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
+        elif self.path == "/api/series":
+            err = ""
+            if data.get("drop"):
+                if st.phase in ("idle", "finished"):
+                    st.drop_series()
+            else:
+                err = st.resume_series(bool(data.get("fresh")))
             self._send(200, json.dumps({"ok": not err, "error": err}, ensure_ascii=False))
         elif self.path == "/api/action":
             self._send(200, json.dumps({"ok": st.post_action(data.get("action", ""), data)}))

@@ -61,7 +61,7 @@ pre{font:12px/1.45 Consolas,monospace;white-space:pre-wrap;max-height:170px;over
 </head>
 <body>
 <header><h1>Навантажувальний стенд</h1><span id="demo" class="chip" hidden>ДЕМО: модель замість мотора</span><span class="sp"></span>
-  <a href="/">Прошивка та налаштування</a><a href="/logs">Історія тестів</a></header>
+  <a href="/">Головна</a><a href="/logs">Історія тестів</a></header>
 <main>
   <div class="top">
     <section class="card"><h2>Борт</h2>
@@ -108,6 +108,17 @@ function idHtml(d,p){
     ${T!==p?`<div class="ban warn"><b>За підбором цей мотор переходить на місце «${NM[T]}», VESC ID ${S.ids[T]}</b>${cross?`<b>Сторона змінюється.</b> ${swapText(p,T)} Потім запустіть повну прошивку та налаштування як «${NM[T]}». VESC ID запишеться там автоматично.${swapHtml(p,T)}`:"Калібрування не потрібне, достатньо записати новий ID."}</div>`:""}
     <div class="row" style="margin-top:8px">${T!==p&&!cross?b(T,"primary"):""}${ok?"":b(p,"")}</div>`;
 }
+// ---------- перерваний тест і калібрування ----------
+const calUrl=ps=>`/?calibrate=${encodeURIComponent(V())}&units=${ps.join(",")}`;
+function uncalHtml(){const m=B?.uncal||[];return V()&&m.length?`<div class="ban warn"><b>${m.length===4?"Мотори цього борту ще не відкалібровано":"Не відкалібровано: "+m.map(p=>NM[p].toLowerCase()).join(", ")}</b>Тест під навантаженням можливий лише після прошивки та калібрування. Калібрування робиться без ланцюга.<div style="margin-top:8px"><a href="${calUrl(m)}"><button class="primary">Перейти до калібрування</button></a></div></div>`:"";}
+function unfHtml(e){
+  const j=B.unfinished[0],top=[...j.results].reverse().find(r=>r.side===(LEFT[j.place]?"L":"R")),dis=S.other_busy?"disabled":"",n=`<h2>Тест не завершено: ${NM[j.place].toLowerCase()}</h2>${e}<p class="muted">${uid(j.uuid)} · перервано ${esc(j.time.slice(0,16))}</p>`;
+  if(j.stage==="first") return n+`<p>Тест перервано до кінця першого етапу. Дроти не змінювались. Підключіть цей ESC і повторіть тест: станція сама поверне керування (PPM), якщо воно лишилось вимкненим.</p><button class="primary" id="bId" ${dis}>Перевірити підключений ESC</button>`;
+  return n+`<div class="ban warn"><b>${j.stage==="swap"?"Перший етап завершено і збережено":"Лишилося повернути дроти"}</b>${j.stage==="swap"?`${top?`${top.pct} %: ${num(top.rpm)} об/хв, ${num(top.i_motor,1)} А. `:""}Лишився другий етап, із переставленими дротами.`:"Випробування закінчено, станція перевірить дроти й збереже результат."} PPM на цьому ESC поки вимкнено.</div>
+    <div class="row"><button class="primary" id="bCont" ${dis}>${j.stage==="swap"?"Продовжити з другого етапу":"Завершити тест"}</button><button id="bFresh" ${dis}>Почати заново</button><button id="bId" ${dis}>Інший мотор</button></div>
+    <p class="small muted">«Почати заново»: станція спершу допоможе повернути дроти й налаштування цього ESC, потім випробуйте мотор з початку.</p>`;
+}
+
 // ---------- розставлення моторів ----------
 const todo=()=>B?.active&&B.analysis?.moves?B.analysis.moves.filter(m=>!B.done.includes(m.uuid)):[];
 const stepNo=()=>`Крок ${B.done.length+1} з ${B.analysis.moves.length}`;
@@ -163,7 +174,7 @@ function panelHtml(){
     const p=S.place,q=LEFT[p]?"FR":"FL",back=S.wait.kind==="back",[f,t]=back?[q,p]:[p,q];
     return `<h2>${esc(S.vehicle)} · ${NM[p]}: ${back?"поверніть дроти":"переставте дроти"}</h2>${S.wait.message?`<div class="ban bad">${esc(S.wait.message)}</div>`:""}
       <p>${back?"Мотор лишається на своєму місці, тому дроти мають стояти, як до тесту. Поки станція це не перевірить, PPM на ESC вимкнено.":"Перший етап завершено. Другий покаже, як мотор працюватиме на іншій стороні борту."}</p>
-      <ol><li>Дочекайтеся повної зупинки, вимкніть живлення ESC і від'єднайте USB.</li><li><b>${swapText(f,t)}</b> ${back?"Якщо дроти вже стоять, як на схемі «Має бути», нічого не міняйте. ":""}Датчики Холла не чіпайте.</li><li>Перевірте з'єднання, закрийте огородження, увімкніть живлення й підключіть USB.</li></ol>
+      <ol><li>Дочекайтеся повної зупинки, вимкніть живлення ESC і від'єднайте USB.</li><li><b>${swapText(f,t)}</b> Якщо дроти вже стоять, як на схемі «Має бути», нічого не міняйте. Датчики Холла не чіпайте.</li><li>Перевірте з'єднання, закрийте огородження, увімкніть живлення й підключіть USB.</li></ol>
       ${swapHtml(f,t)}
       <label class="chk"><input type="checkbox" id="wack" ${wack?"checked":""}><span>Дроти підключено як на схемі «Має бути», огородження закрите. Після натискання мотор почне обертатися.</span></label>
       <div class="row" style="margin-top:12px"><button class="primary" id="bRes" ${wack?"":"disabled"}>${back?"Перевірити й завершити":"Продовжити тест"}</button><button class="danger" id="bEnd">${back?"Завершити без перевірки":"Зупинити тест"}</button></div>`;}
@@ -174,6 +185,8 @@ function panelHtml(){
   if(S.phase==="writing") return `<h2>Записую VESC ID…</h2><p class="muted">Не відключайте USB і живлення.</p>`;
   if(S.phase==="checking") return `<h2>Перевіряю підключений ESC…</h2>`;
   if(S.phase==="ready"&&B?.active) return readyPlan(e);
+  if(S.phase==="ready"&&S.not_ready){const d=S.device,p=S.known?[S.place]:B?.uncal||[];return `<h2>Спочатку калібрування</h2><div class="muted">${esc(S.vehicle)} · ESC ${uid(d.uuid)}</div>${e}<div class="ban warn">${esc(S.not_ready)}.</div>
+    <div class="row"><a href="${calUrl(p)}"><button class="primary">Перейти до калібрування</button></a><button id="bCan">Скасувати</button></div>`;}
   if(S.phase==="ready"){
     const d=S.device,p=S.known?S.place:place;
     return `<h2>${esc(S.vehicle)} · ESC ${uid(d.uuid)}</h2><div class="muted">${esc(d.hw)}, прошивка ${d.major}.${String(d.minor).padStart(2,"0")}</div>
@@ -188,9 +201,11 @@ function panelHtml(){
   }
   const last=S.last&&B?.runs.find(r=>r.id===S.last), miss=B?.missing||[];
   const res=last?`<div class="ban ${last.overall==="PASS"?"ok":"bad"}"><b>${NM[last.place]}: ${last.overall==="PASS"?"пройдено":"помилка"}</b>${esc(last.error)}${last.warnings.map(w=>`<div>${esc(w)}</div>`).join("")}</div>`:"";
+  if(V()&&B?.unfinished?.length) return unfHtml(res+e);
   if(V()&&B?.analysis&&!B.analysis.error) return planHtml(res+e+(S.other_busy?`<div class="ban warn">Триває серія прошивки, порт зайнятий.</div>`:""));
   return `<h2>Тест під навантаженням</h2>${res}${e}
     ${S.other_busy?`<div class="ban warn">Триває серія прошивки, порт зайнятий.</div>`:""}
+    ${uncalHtml()}
     <p>${!V()?"Введіть номер борту.":miss.length?`Залишилось випробувати: ${miss.map(p=>NM[p].toLowerCase()).join(", ")}.`:"Усі чотири мотори випробувано. Щоб перевірити повторюваність, випробуйте будь-який ще раз."}</p>
     <p class="muted small">Поставте мотор разом із його ESC на стенд, увімкніть живлення, підключіть USB. Місце на борту станція визначить за UUID.</p>
     <button class="primary" id="bId" ${V()&&!S.other_busy?"":"disabled"}>Перевірити підключений ESC</button>`;
@@ -201,6 +216,8 @@ function draw(){
     const on=(i,f)=>{if($(i))$(i).onclick=f;};
     on("bId",async()=>{err="";ack=false;place="";const r=await post("identify",{vehicle:V()});err=r.error||"";poll1();});
     on("bGo",async()=>{const r=await post("start",{place:S.known?S.place:place,swap,ack});err=r.error||"";poll1();});
+    const cont=async f=>{const j=B.unfinished[0];err="";const r=await post("proceed",{vehicle:V(),uuid:j.uuid,fresh:f});err=r.error||"";poll1();};
+    on("bCont",()=>cont(false)); on("bFresh",()=>{if(confirm("Результати першого етапу цього мотора не буде враховано. Почати заново?"))cont(true);});
     on("bOn",async()=>{err="";const r=await post("rearrange",{vehicle:V(),on:true});err=r.error||"";await loadBoard();poll1();}); on("bOff",async()=>{err="";const r=await post("rearrange",{vehicle:V(),on:false});err=r.error||"";await loadBoard();poll1();});
     on("bSet",async()=>{err="";const r=await post("setup",{ack});err=r.error||"";ack=false;poll1();});
     on("bCan",async()=>{err="";await post("stop");poll1();}); on("bStop",()=>post("stop"));
@@ -208,7 +225,7 @@ function draw(){
     P.querySelectorAll("[data-id]").forEach(x=>x.onclick=async()=>{err="";const r=await post("vesc_id",{place:x.dataset.id});err=r.error||"";await poll1();});
     document.getElementsByName("rv").forEach(x=>x.onchange=()=>{swap=!!x.value;draw();});
     if($("wack"))$("wack").onchange=e=>{wack=e.target.checked;draw();}; on("bRes",async()=>{wack=false;await post("resume");poll1();});
-    on("bEnd",async()=>{if(S.wait?.kind==="back"&&!confirm("PPM на цьому ESC лишиться вимкненим, і його доведеться заново прошити й налаштувати. Завершити?"))return;wack=false;await post("stop");poll1();});}
+    on("bEnd",async()=>{if(S.wait?.kind==="back"&&!confirm("PPM на цьому ESC лишиться вимкненим. Повернути дроти можна буде пізніше: станція запропонує завершити цей тест. Завершити?"))return;wack=false;await post("stop");poll1();});}
   if(S.phase==="running"&&!S.wait){
     $("stg").textContent=S.stage; const s=S.sample;
     $("tiles").innerHTML=[["Оберти",s&&num(Math.abs(s.erpm)/(S.poles/2)),"об/хв"],["Струм мотора",s&&num(Math.abs(s.i_motor),1),"А"],["Потужність",s&&num(s.p_in),"Вт"],["Батарея",s&&num(s.vin,1),"В"],["Ключі",s&&num(s.t_fet,1),"°C"],["Енергія",num(S.energy_kj),"кДж"]]
@@ -287,13 +304,13 @@ function drawForm(){$("frm").innerHTML=F.map(([k,l])=>`<label>${l}<input type="t
 $("bSave").onclick=async()=>{const r=await post("config",Object.fromEntries(F.map(([k])=>[k,$("c_"+k).value])));$("smsg").textContent=r.ok?"Збережено":r.error;$("smsg").style.color=r.ok?"var(--ok)":"var(--bad)";if(r.ok){await poll1();drawForm();loadBoard();}};
 
 // ---------- запуск ----------
-$("veh").oninput=e=>{digits=e.target.value.replace(/\D/g,"").slice(0,4);e.target.value=digits;err="";openId=null;if(S)draw();loadBoard();};
+$("veh").oninput=e=>{digits=e.target.value.replace(/\D/g,"").slice(0,4);e.target.value=digits;err="";openId=null;B=null;if(S)draw();loadBoard();};
 document.onpointermove=e=>{const g=e.target.closest?.("[data-tip]"),t=$("tip");if(!g){t.style.display="none";return;}t.textContent=g.dataset.tip;t.style.display="block";t.style.left=Math.min(innerWidth-290,e.clientX+14)+"px";t.style.top=e.clientY+14+"px";};
 let rt;onresize=()=>{clearTimeout(rt);rt=setTimeout(()=>{if(R&&openId)drawDet();},150);};
 let was="";
 async function poll1(){
   try{S=await (await fetch("/api/load/state")).json();}catch(e){return;}
-  if(!was){drawForm();if(S.vehicle){digits=S.vehicle.slice(1);$("veh").value=digits;} fetch("/api/load/vehicles").then(r=>r.json()).then(v=>$("vl").innerHTML=v.map(x=>`<option value="${esc(x.slice(1))}">`).join(""));loadBoard();}
+  if(!was){drawForm();const q=(new URLSearchParams(location.search).get("vehicle")||"").replace(/\D/g,"");if(S.phase!=="idle"&&S.vehicle||q.length!==4&&S.vehicle)digits=S.vehicle.slice(1);else if(q.length===4)digits=q; if(digits){$("veh").value=digits;} fetch("/api/load/vehicles").then(r=>r.json()).then(v=>$("vl").innerHTML=v.map(x=>`<option value="${esc(x.slice(1))}">`).join(""));loadBoard();}
   const wk=S.wait?S.wait.kind+S.wait.message:"";if(wk!==wkey){wkey=wk;wack=false;}
   if(was==="running"&&S.phase==="idle"){openId=null;ack=false;await loadBoard();} if(["writing","checking","setup"].includes(was)&&S.phase!==was)await loadBoard(); was=S.phase; draw();
 }
