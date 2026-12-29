@@ -5,7 +5,7 @@ import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 data = []
-for src, dst in (("station_ui.html", "."), ("station_logs.html", "."), ("station_load.html", "."), ("station_wiring.js", "."),
+for src, dst in (("station_ui.html", "."), ("station_logs.html", "."), ("station_load.html", "."), ("station_wiring.js", "."), ("station_board.js", "."),
                  ("Firmware", "Firmware"), ("Presets", "Presets")):
     data += ["--add-data", f"{os.path.join(here, src)}{os.pathsep}{dst}"]
 sys.exit(subprocess.call([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--name", "esc_station",

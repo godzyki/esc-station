@@ -47,7 +47,7 @@ jobs:
           mkdir smoke && cp dist/esc_station.exe smoke/ && cd smoke
           ./esc_station.exe --demo --no-browser --http-port 8799 &
           curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8799/api/state -o state.json
-          for p in load logs wiring.js api/firmwares; do curl -sf "http://127.0.0.1:8799/$p" -o /dev/null; done
+          for p in load logs wiring.js board.js api/firmwares; do curl -sf "http://127.0.0.1:8799/$p" -o /dev/null; done
           python - "${{ steps.ver.outputs.version }}" <<'PY'
           import json, os, sys
           s = json.load(open("state.json", encoding="utf-8"))

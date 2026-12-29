@@ -5,15 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Історія тестів ESC</title>
 <script src="/theme.js"></script>
+<script src="/board.js"></script>
 <style>
 :root{
   --bg:#f4f5f7; --card:#ffffff; --text:#1c2230; --muted:#5f687a; --line:#dde1e8; --hover:#f0f4fd;
   --accent:#2457d6; --ok:#17803d; --ok-bg:#e4f5ea; --bad:#c62828; --bad-bg:#fdeaea;
-  --warn:#8a5c00; --warn-bg:#fff4d6; --idle-bg:#eceef2; --grid:#e7e9ee; --series:#257de0;
+  --warn:#8a5c00; --warn-bg:#fff4d6; --idle-bg:#eceef2; --grid:#e7e9ee; --series:#257de0; --s2:#f47230;
 }
 :root[data-theme=dark]{color-scheme:dark;--bg:#14171d; --card:#1d222b; --text:#e8ebf1; --muted:#9aa3b5; --line:#2f3643; --hover:#242b38;
     --accent:#6c93ff; --ok:#5ed38a; --ok-bg:#16301f; --bad:#ff7b7b; --bad-bg:#3a1a1a;
-    --warn:#f0c14b; --warn-bg:#3a3012; --idle-bg:#262c37; --grid:#2a303c; --series:#338ced;}
+    --warn:#f0c14b; --warn-bg:#3a3012; --idle-bg:#262c37; --grid:#2a303c; --series:#338ced; --s2:#e76624;}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14.5px/1.45 "Segoe UI",system-ui,sans-serif}
 header{display:flex;align-items:center;gap:12px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -58,6 +59,9 @@ td.txt{white-space:normal;word-break:break-word}
 .ch svg text{fill:var(--muted);font-size:11px}
 .read{position:sticky;top:-20px;background:var(--card);padding:8px 0;border-bottom:1px solid var(--line);z-index:2;display:flex;gap:18px;flex-wrap:wrap;min-height:40px}
 .read span{color:var(--muted)} .read b{color:var(--text);font-variant-numeric:tabular-nums}
+#tb tr.day button{padding:3px 10px;margin-left:10px;font-size:12.5px}
+.bv .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center} .bv h2{font-size:17px;margin:26px 0 8px} .bv .tw{max-height:none} .bv ol{margin:6px 0;padding-left:20px} .bv li{margin:5px 0}
+#tip{position:fixed;pointer-events:none;background:var(--text);color:var(--bg);padding:5px 9px;border-radius:7px;font-size:12.5px;display:none;z-index:9;max-width:280px}
 .empty{padding:30px;text-align:center;color:var(--muted)}
 </style>
 </head>
@@ -80,14 +84,16 @@ td.txt{white-space:normal;word-break:break-word}
     <input type="search" id="fQ" placeholder="S0123, UUID, плата, текст помилки…" aria-label="Пошук">
     <label><input type="checkbox" id="fLast"> лише останній прогін кожного ESC</label>
     <label><input type="checkbox" id="fGrp" checked> групувати за бортом</label>
+    <button id="bSum">Підсумок борту</button>
     <button id="bClr">Скинути фільтри</button>
   </div>
   <div class="tiles" id="tiles"></div>
   <div class="tw main"><table><thead><tr id="th"></tr></thead><tbody id="tb"></tbody></table><div class="empty" id="empty" hidden></div></div>
-  <p class="small muted">Натисніть рядок, щоб побачити кроки, графіки та файли прогону. Натисніть номер борту або UUID, щоб побачити лише його прогони.
+  <p class="small muted">Натисніть рядок, щоб побачити кроки, графіки та файли прогону. Натисніть номер борту або UUID, щоб побачити лише його прогони. «Підсумок борту» показує стан чотирьох моторів, порівняння сторін і рекомендації.
   ▲▼ — значення відрізняється від медіани успішних прогонів більш ніж на 20 % (струми порівнюються лише в межах однієї версії прошивки). Це підказка, а не помилка.</p>
 </div>
-<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Подробиці прогону"><div class="dlg" id="dlg" tabindex="-1"></div></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Подробиці"><div class="dlg" id="dlg" tabindex="-1"></div></div>
+<div id="tip" role="tooltip"></div>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -150,7 +156,42 @@ function groupHead(v){
   if(!v) return "Без номера борту (звіти, зроблені до версії 1.06)";
   const st=["FL","FR","RL","RR"].map(u=>{const r=ALL.find(x=>x.vehicle===v&&x.unit===u);
     return `<span class="chip ${r?esc(r.overall):""}" title="${r?esc(r.unit_name+", "+r.time):"немає прогонів"}">${u} ${r?(r.overall==="PASS"?"✓":"✕"):"—"}</span>`;}).join(" ");
-  return `<span class="vn">${esc(v)}</span> ${st}`;
+  return `<span class="vn">${esc(v)}</span> ${st}<button data-b="${esc(v)}">Підсумок і рекомендації</button>`;
+}
+// ---------- підсумок борту ----------
+let metric="rpm_eq";
+const low=a=>a.map(p=>BV.NM[p].toLowerCase()).join(", ");
+// що зробити з бортом, по порядку
+function advice(B){
+  const o=[],A=B.analysis,moves=A?.moves||[],id=BV.PL.filter(p=>B.units[p].uuid&&!B.uncal.includes(p)&&B.units[p].vesc_id!==B.ids[p]); // калібрування саме записує ID
+  if(B.unfinished.length) o.push(`Закінчити перерваний тест під навантаженням: ${low(B.unfinished.map(j=>j.place))}.`);
+  if(B.active) o.push(`Завершити розставлення моторів: зроблено ${B.done.length} з ${moves.length}.`);
+  const uncal=B.uncal.filter(p=>!moves.some(m=>m.from===p&&m.cross)); // їх калібруватимуть уже на новому місці
+  if(uncal.length&&!B.active) o.push(`Прошити й відкалібрувати: ${low(uncal)}.`);
+  if(B.missing.length) o.push(`Випробувати під навантаженням: ${low(B.missing)}.`);
+  if(A?.error) o.push(esc(A.error));
+  if(moves.length&&!B.active) o.push(`Переставити мотори разом з їхніми ESC: ${moves.map(m=>`${BV.NM[m.from].toLowerCase()} → ${BV.NM[m.to].toLowerCase()}`).join("; ")}.`);
+  if(id.length&&!moves.length&&!B.active) o.push(`Записати VESC ID: ${id.map(p=>`${BV.NM[p].toLowerCase()} — ${B.ids[p]} (зараз ${B.units[p].vesc_id??"невідомо"})`).join(", ")}.`);
+  return o;
+}
+async function openBoard(v){
+  const vs=(await fetch("/api/load/vehicles").then(r=>r.json()).catch(()=>[])); if(!vs.length){alert("Бортів у звітах ще немає.");return;}
+  if(!vs.includes(v)) v=(ALL.find(r=>vs.includes(r.vehicle))||{}).vehicle||vs.at(-1);
+  const B=await fetch("/api/load/board?vehicle="+v).then(r=>r.json()).catch(()=>null); if(!B){alert("Не вдалося отримати дані борту.");return;}
+  const todo=advice(B), cal=p=>ALL.filter(r=>r.vehicle===v&&r.mode==="full"&&r.uuid&&r.uuid===B.units[p].uuid).sort((a,b)=>a.time<b.time?1:-1)[0];
+  const dt=t=>esc(t.slice(0,10).split("-").reverse().join(".")+" "+t.slice(11,16));
+  const row=p=>{const u=B.units[p],c=cal(p),r=u.run,idok=u.vesc_id===B.ids[p];
+    return `<tr><td><b>${BV.NM[p]}</b></td><td class="uid">${u.uuid?BV.uid(u.uuid):"—"}</td><td>${u.vesc_id??"—"}${u.uuid&&!idok?`<span class="dev">потрібен ${B.ids[p]}</span>`:""}</td>
+      <td>${c?`<span class="chip ${esc(c.overall)}">${RES[c.overall]||""}</span> <span class="small muted">${dt(c.time)}</span>${c.overall==="PASS"&&!u.setup?'<span class="dev">для іншої сторони</span>':""}`:'<span class="chip">Немає</span>'}</td>
+      <td class="n">${c?num(c.r,1):""}</td><td class="n">${c?num(c.l,1):""}</td><td class="n">${c?num(c.flux,2):""}</td>
+      <td>${r?`<span class="chip PASS">Пройдено</span> <span class="small muted">${dt(r.time)}</span>`:'<span class="chip">Немає</span>'}</td></tr>`;};
+  const paint=()=>{const f=BV.final(B),c=BV.compare(B,metric);
+    $("dlg").innerHTML=`<div class="dh"><h2>Підсумок борту</h2><select id="bSel" aria-label="Борт">${vs.map(x=>`<option ${x===v?"selected":""}>${esc(x)}</option>`).join("")}</select><span class="sp"></span><a href="/load?vehicle=${esc(v)}">Відкрити на стенді</a><button id="dClose">Закрити</button></div>
+    <div class="bv">${todo.length?`<div class="ban warn"><b>Що зробити</b>${todo.length>1?`<ol>${todo.map(x=>`<li>${x}</li>`).join("")}</ol>`:todo[0]}</div>`:`<div class="ban ok"><b>Борт готовий</b>Усі мотори відкалібровано й випробувано, переставляти нічого не потрібно.</div>`}
+    <h2>Мотори</h2><div class="tw"><table><thead><tr><th>Місце</th><th>ESC</th><th>VESC ID</th><th>Останнє калібрування</th><th class="n">R, мОм</th><th class="n">L, мкГн</th><th class="n">Flux, мВб</th><th>Тест під навантаженням</th></tr></thead><tbody>${BV.PL.map(row).join("")}</tbody></table></div>
+    ${f}${c||(B.runs.length?"":'<p class="muted">Тестів під навантаженням для цього борту ще немає, тому порівняти сторони не можна.</p>')}</div>`;
+    $("dClose").onclick=closeRun; $("bSel").onchange=e=>openBoard(e.target.value); if($("met"))$("met").onchange=e=>{metric=e.target.value;const y=$("modal").scrollTop;paint();$("modal").scrollTop=y;$("met").focus();};};
+  redraw=null; paint(); $("modal").classList.add("on"); $("modal").scrollTop=0; document.body.style.overflow="hidden"; $("dlg").focus();
 }
 function draw(){
   const pass=VIEW.filter(r=>r.overall==="PASS").length, ids=new Set(VIEW.map(r=>r.uuid).filter(Boolean)).size;
@@ -243,14 +284,15 @@ function charts(D){
 
 // ---------- події ----------
 $("th").onclick=e=>{const k=e.target.closest("button")?.dataset.s;if(!k)return;const c=COLS.find(c=>c.k===k);sort=sort.k===k?{k,d:-sort.d}:{k,d:c.n||k==="time"?-1:1};apply();$("th").querySelector(`[data-s="${k}"]`).focus();};
-$("tb").onclick=e=>{const vl=e.target.closest("a[data-v]");if(vl){e.preventDefault();$("fVeh").value=vl.dataset.v;apply();return;}const u=e.target.closest("a[data-u]");if(u){e.preventDefault();$("fQ").value=u.dataset.u;$("fLast").checked=false;apply();return;}
+$("tb").onclick=e=>{const sb=e.target.closest("button[data-b]");if(sb){opener=sb;openBoard(sb.dataset.b);return;}const vl=e.target.closest("a[data-v]");if(vl){e.preventDefault();$("fVeh").value=vl.dataset.v;apply();return;}const u=e.target.closest("a[data-u]");if(u){e.preventDefault();$("fQ").value=u.dataset.u;$("fLast").checked=false;apply();return;}
   const tr=e.target.closest("tr[data-i]");if(tr&&!String(getSelection())){opener=tr;openRun(VIEW[+tr.dataset.i].id);}};
 $("tb").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("tr[data-i]")){opener=e.target;openRun(VIEW[+e.target.dataset.i].id);}};
 $("modal").onclick=e=>{if(e.target===$("modal"))closeRun();};
 document.onkeydown=e=>{if(e.key==="Escape"&&$("modal").classList.contains("on"))closeRun();};
 ["fVeh","fDays","fRes","fUnit","fFw","fLast","fGrp"].forEach(i=>$(i).onchange=apply); $("fQ").oninput=apply;
 $("bClr").onclick=()=>{["fVeh","fDays","fRes","fUnit","fFw","fQ"].forEach(i=>$(i).value="");$("fLast").checked=false;$("fGrp").checked=true;sort={k:"time",d:-1};apply();};
-$("bRef").onclick=load;
+$("bRef").onclick=load; $("bSum").onclick=e=>{opener=e.target;openBoard($("fVeh").value);};
+document.onpointermove=e=>{const g=e.target.closest?.("[data-tip]"),t=$("tip");if(!g){t.style.display="none";return;}t.textContent=g.dataset.tip;t.style.display="block";t.style.left=Math.min(innerWidth-290,e.clientX+14)+"px";t.style.top=e.clientY+14+"px";};
 $("bCsv").onclick=()=>{
   const q=v=>{let s=String(v??"");if(/^[=+@]/.test(s))s="'"+s;return /[;"\n]/.test(s)?`"${s.replace(/"/g,'""')}"`:s;};
   const rows=[COLS.map(c=>q(c.t.replace(/-\n/g,"").replace(/\n/g," "))),...VIEW.map(r=>COLS.map(c=>q(c.c?c.c(r):num(r[c.k],c.d))))];

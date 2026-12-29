@@ -680,7 +680,7 @@ def run_detail(root, vehicle, rid):
     path = os.path.join(root, vehicle, rid, "telemetry.csv")
     if not os.path.isfile(path):
         return {"id": rid, "telemetry": []}
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:  # старі файли записано в кодуванні Windows; потрібні лише числа
         rows = list(csv.DictReader(f))
     return {"id": rid, "telemetry": thin(rows)}
 
@@ -1381,7 +1381,7 @@ class LoadStand:
         missing = [p for p in PLACES if units[p] not in good]
         lev = level({u: good[u][0] for u in units.values() if u in good})
         cal = self.calibrated(vehicle)
-        out = {"vehicle": vehicle, "units": {p: {"uuid": u, "run": lev.get(u), "setup": cal[u][1] if u in cal and cal[u][0] == side_of(p) else "", "count": len(good.get(u, [])), "vesc_id": seen.get(u)} for p, u in units.items()},
+        out = {"vehicle": vehicle, "ids": VESC_IDS, "units": {p: {"uuid": u, "run": lev.get(u), "setup": cal[u][1] if u in cal and cal[u][0] == side_of(p) else "", "count": len(good.get(u, [])), "vesc_id": seen.get(u)} for p, u in units.items()},
                "runs": runs, "missing": missing, "analysis": None, "done": sorted(done), "active": active, "raw_units": units, "good": good}
         out["uncal"] = [p for p in PLACES if not out["units"][p]["setup"]]
         out["unfinished"] = [{"uuid": j["uuid"], "place": j["place"], "stage": j["stage"], "time": j["time"],

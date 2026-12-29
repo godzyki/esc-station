@@ -37,7 +37,7 @@ import esc_load
 import esc_logs
 import updater
 
-VERSION = "1.18.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
+VERSION = "1.19.0"  # шапка интерфейса и автообновление; тег релиза на GitHub должен быть таким же: v1.15.5
 
 FROZEN = getattr(sys, "frozen", False)  # запущено как собранный .exe (PyInstaller)
 # BASE — папка рядом с exe/скриптом: сюда пишутся настройки и отчёты, отсюда берутся .bin/.xml/VESC Tool
@@ -52,6 +52,7 @@ UI_PATH = os.path.join(RES, "station_ui.html")
 LOGS_UI_PATH = os.path.join(RES, "station_logs.html")
 LOAD_UI_PATH = os.path.join(RES, "station_load.html")
 WIRING_JS_PATH = os.path.join(RES, "station_wiring.js")
+BOARD_JS_PATH = os.path.join(RES, "station_board.js")
 SERIES_PATH = os.path.join(BASE, CONF_DIR, "series.json")  # незавершённая серия: удаляется, когда серия закончилась
 LOAD_CONFIG_PATH = os.path.join(BASE, CONF_DIR, "load_config.json")
 
@@ -961,9 +962,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in ("/", "/index.html"):
             self._page(UI_PATH)
-        elif url.path == "/wiring.js":
+        elif url.path in ("/wiring.js", "/board.js"):
             try:
-                with open(WIRING_JS_PATH, "rb") as f:
+                with open(BOARD_JS_PATH if url.path == "/board.js" else WIRING_JS_PATH, "rb") as f:
                     self._send(200, f.read(), "text/javascript; charset=utf-8")
             except OSError:
                 self._send(404, "", "text/javascript; charset=utf-8")
