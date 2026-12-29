@@ -122,6 +122,7 @@ function planHtml(e){
   if(left.length){const m=left[0];return `<h2>${stepNo()}: ${NM[m.from].toLowerCase()} → ${NM[m.to].toLowerCase()}</h2>${S.note?`<div class="ban ok">${esc(S.note)}</div>`:""}${e}
     <p>Підключіть мотор із <b>${tail(m.uuid)}</b>, що стояв на місці «${NM[m.from]}». Його нове місце: <b>«${NM[m.to]}», VESC ID ${S.ids[m.to]}</b>.</p>${moveHtml(m)}
     <div class="row"><button class="primary" id="bId" ${S.other_busy?"disabled":""}>Перевірити підключений ESC</button>${B.done.length?"":`<button id="bOff">Скасувати розставлення</button>`}</div>`;}
+  if(B.partial.length) return `<h2>Потрібні додаткові виміри</h2>${e}<div class="ban warn"><b>Місця підбираються за всіма вимірами</b>Немає руху назад, малого газу та рушань: ${B.partial.map(p=>NM[p].toLowerCase()).join(", ")}. Повторіть тест у режимі «Обидві сторони».</div><button class="primary" id="bId" ${S.other_busy?"disabled":""}>Перевірити підключений ESC</button>`;
   if(A.moves.length) return `<h2>Усі чотири мотори випробувано</h2>${e}<div class="ban warn"><b>Рекомендація: переставити мотори (${A.moves.length}) разом з їхніми ESC</b>${A.moves.map(m=>`${NM[m.from]} → ${NM[m.to].toLowerCase()}`).join("; ")}.</div>
     <p>Станція проведе по кроках: який мотор підключити, які дроти поміняти, калібрування для нового місця. Наприкінці покаже підсумкову схему борту.</p>
     <div class="row"><button class="primary" id="bOn" ${S.other_busy?"disabled":""}>Почати розставлення</button><button id="bId" ${S.other_busy?"disabled":""}>Випробувати мотор ще раз</button></div>`;
@@ -167,7 +168,7 @@ function panelHtml(){
       ${idHtml(d,p)}
       ${p?`<h3>Підключення дротів</h3>${wiringHtml(p)}`:""}
       <h3>Етапи</h3><label class="chk"><input type="radio" name="rv" value="1" ${swap?"checked":""}><span>Обидві сторони: тест, пауза для перестановки двох дротів, другий тест<br><span class="muted small">потрібно, щоб оцінити переставляння між лівою та правою стороною. Наприкінці дроти треба повернути</span></span></label>
-      <label class="chk"><input type="radio" name="rv" value="" ${swap?"":"checked"}><span>Лише своя сторона, без перестановки дротів</span></label>${+S.cfg.back?`<p class="small muted">Після ступенів вперед станція з дротами своєї сторони проїде ті самі ступені назад, перевірить малий газ 5, 10 і 20 % та рушання з місця в обидва боки. Це додає приблизно 2 хвилини.</p>`:""}
+      <label class="chk"><input type="radio" name="rv" value="" ${swap?"":"checked"}><span>Лише своя сторона, без перестановки дротів<br><span class="muted small">порівняти можна буде лише місця на одній стороні</span></span></label>${+S.cfg.back?`<p class="small muted">Після ступенів вперед станція проїде ті самі ступені назад, перевірить малий газ 5, 10 і 20 % та рушання з місця в обидва боки. Це додає приблизно 2 хвилини на кожне положення дротів. Усі виміри враховуються в підборі місць.</p>`:""}
       <h3>Готовність</h3><label class="chk"><input type="checkbox" id="ack" ${ack?"checked":""}><span>${CHECK}</span></label>${e}
       <div class="row" style="margin-top:12px"><button class="primary" id="bGo" ${ack&&p?"":"disabled"}>Почати тест</button><button id="bCan">Скасувати</button></div>`;
   }

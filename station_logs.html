@@ -180,9 +180,9 @@ function advice(B){
   const uncal=B.uncal.filter(p=>!moves.some(m=>m.from===p&&m.cross)); // їх калібруватимуть уже на новому місці
   if(uncal.length&&!B.active) o.push(`Прошити й відкалібрувати: ${low(uncal)}.`);
   if(B.missing.length) o.push(`Випробувати під навантаженням: ${low(B.missing)}.`);
-  const nb=B.back.missing.filter(p=>!B.missing.includes(p)); if(nb.length) o.push(`Випробувати рух назад: ${low(nb)}. Достатньо повторити тест у режимі «Лише своя сторона».`);
+  if(B.partial.length) o.push(`Випробувати рух назад, малий газ і рушання: ${low(B.partial)}. Повторіть тест у режимі «Обидві сторони»: без цього місця моторів не підібрати.`);
   if(A?.error) o.push(esc(A.error));
-  if(moves.length&&!B.active) o.push(`Переставити мотори разом з їхніми ESC: ${moves.map(m=>`${BV.NM[m.from].toLowerCase()} → ${BV.NM[m.to].toLowerCase()}`).join("; ")}.`);
+  if(moves.length&&!B.active&&!B.partial.length) o.push(`Переставити мотори разом з їхніми ESC: ${moves.map(m=>`${BV.NM[m.from].toLowerCase()} → ${BV.NM[m.to].toLowerCase()}`).join("; ")}.`);
   if(id.length&&!moves.length&&!B.active) o.push(`Записати VESC ID: ${id.map(p=>`${BV.NM[p].toLowerCase()} — ${B.ids[p]} (зараз ${B.units[p].vesc_id??"невідомо"})`).join(", ")}.`);
   return o;
 }

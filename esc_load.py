@@ -13,8 +13,8 @@
 оператор переставляє дроти, станція калібрує Холли, і мотор випробовується з дротами іншої сторони. Наприкінці дроти
 повертаються, їх положення перевіряється за Холлами, і лише тоді ESC отримує початкову таблицю та PPM.
 
-Рух назад. На борту «назад» - це від'ємний duty з тими самими дротами, тому він перевіряється окремо, з дротами своєї сторони:
-ті самі ступені назад, малий газ і рушання з місця в обидва боки. На підбір місць ці виміри не впливають, лише показують різницю.
+Рух назад. На борту «назад» - це від'ємний duty з тими самими дротами, тому він перевіряється окремо, для кожного положення дротів:
+ті самі ступені назад, малий газ і рушання з місця в обидва боки. Усі ці виміри беруть участь у підборі місць.
 """
 import csv
 import glob
@@ -307,7 +307,7 @@ class LoadRunner(ec.Runner):
             return False
         self.dev["hall_swapped"] = table
         self.side = "R" if self.side == "L" else "L"
-        return self._stage_run()
+        return self._stage_run() and (not self.c.get("back") or self._back_run())
 
     def _back_stage(self):
         self.on_save("back")
@@ -466,12 +466,12 @@ class LoadRunner(ec.Runner):
         end = [e for t, e, _ in run if t > run[-1][0] - 0.5]
         top = sum(end) / len(end)
         ok = top >= 200
-        self.starts.append({"way": self.way, "n": n, "ok": ok, "t": round(next((t for t, e, _ in run if e >= 0.9 * top), run[-1][0]), 2) if ok else None,
+        self.starts.append({"side": self.side, "way": self.way, "n": n, "ok": ok, "t": round(next((t for t, e, _ in run if e >= 0.9 * top), run[-1][0]), 2) if ok else None,
                             "i_max": round(max(i for *_, i in run), 1), "rpm": round(top / (self.quick_poles / 2)), "kick": min(e for _, e, _ in run) < -100})
         return None
 
     def _back_run(self):
-        """Рух назад, малий газ і рушання в обидва боки з дротами своєї сторони."""
+        """Рух назад, малий газ і рушання в обидва боки з поточним положенням дротів."""
         c, speeds, why = self.c, parse_speeds(self.c["speeds"]), None
         say = lambda text: self.on_stage and self.on_stage(text)
         try:
@@ -523,7 +523,7 @@ class LoadRunner(ec.Runner):
         if why:
             return self.step("Рух назад і малий газ", "FAIL", why)
         b = back_motor(self.results, self.extra, self.starts, self.side)
-        self.warnings += [f"Вперед і назад по-різному: {t}" for t in b["notes"]]
+        self.warnings += [f"Вперед і назад по-різному, дроти {SIDE_UA[self.side]} сторони: {t}" for t in b["notes"]]
         return self.step("Рух назад і малий газ", "PASS", "; ".join(b["notes"]) or "вперед і назад однаково")
 
     def _stage_run(self):
@@ -774,7 +774,7 @@ def list_load(root, vehicle):
             d = _cache[path][1]
             bad = [s for s in d["steps"] if s["status"] == "FAIL"]
             out.append({"id": n, "time": datetime.strptime(d["stamp"], "%Y%m%d_%H%M%S").strftime("%Y-%m-%d %H:%M:%S"), "place": d["place"],
-                        "uuid": d["device"].get("uuid", ""), "overall": d["overall"], "swap": bool(d.get("swap")), "results": d["results"], "extra": d.get("extra") or [], "starts": d.get("starts") or [],
+                        "uuid": d["device"].get("uuid", ""), "overall": d["overall"], "swap": bool(d.get("swap")), "results": d["results"], "extra": d.get("extra") or [], "starts": [{"side": side_of(d["place"]), **x} for x in d.get("starts") or []],
                         "r_ohm": (d["device"].get("motor") or {}).get("R_ohm") or NOM_R, "hall_swapped": d["device"].get("hall_swapped"),
                         "energy_kj": d["energy_kj"], "warnings": d["warnings"], "error": "; ".join(f"{s['step']}: {s['detail']}" for s in bad)})
         except Exception as e:
@@ -856,6 +856,7 @@ def placement(commission, load, vehicle, plan, ids):
 def back_motor(results, extra, starts, side, key="rpm_ref"):
     """Один мотор: однакові ступені вперед і назад. diff, % - наскільки назад швидше (+) або повільніше (-)."""
     fwd = {(False, r["pct"]): r for r in results if r.get("side") == side and r["loaded"]}
+    extra, starts = [r for r in extra if r["side"] == side], [x for x in starts if x["side"] == side]
     fwd.update({(True, r["pct"]): r for r in extra if r["low"] and r["way"] > 0})
     rows, notes = [], []
     for b in sorted((r for r in extra if r["way"] < 0), key=lambda r: (not r["low"], r["pct"])):
@@ -906,24 +907,44 @@ def back_board(units, extras):
 
 
 def merged(runs):
-    """Найновіший прогін мотора; якщо в ньому лише своя сторона, дані іншої беруться з попереднього двостороннього тесту."""
-    new = runs[0]
-    have = {r.get("side") for r in new["results"] if r["loaded"]}
-    for old in runs[1:]:
-        more = [r for r in old["results"] if r["loaded"] and r.get("side") and r["side"] not in have]
-        if more and len(have) == 1:
-            return dict(new, results=new["results"] + more)
-    return new
+    """Найновіші дані мотора для кожного положення дротів. Якщо в останньому прогоні чогось немає (лише своя сторона, без руху назад),
+    береться з попереднього."""
+    out = dict(runs[0], results=[], extra=[], starts=[])
+    own = side_of(runs[0]["place"])  # перший етап першим: за ним level() зводить датчики напруги
+    for side in (own, "R" if own == "L" else "L"):
+        for keys, has in ((("results",), lambda r: r["loaded"]), (("extra", "starts"), lambda r: True)):
+            src = next((run for run in runs if any(r.get("side") == side and has(r) for r in run[keys[0]])), None)
+            for k in keys if src else ():
+                out[k] += [r for r in src[k] if r.get("side") == side]
+    return out
 
 
 # ---------- підбір місць ----------
 def by_side(run):
-    """Результати за положенням дротів: L - як на лівій стороні, R - як на правій."""
+    """Усі виміри за положенням дротів: L - як на лівій стороні, R - як на правій. Ключ - (вид, напрямок, ступінь)."""
     out = {"L": {}, "R": {}}
     for r in run["results"]:
         if r["loaded"] and "side" in r:
-            out[r["side"]][r["target"]] = r
+            out[r["side"]]["step", 1, r["target"]] = r
+    for r in run.get("extra") or []:
+        if r["low"]:
+            out[r["side"]]["low", r["way"], r["pct"]] = dict(r, fault=r["stalled"])
+        elif r["loaded"]:
+            out[r["side"]]["step", -1, r["target"]] = r
+    for side in "LR":
+        for way in (1, -1):
+            g = [x for x in run.get("starts") or [] if x["side"] == side and x["way"] == way]
+            if g:
+                t = [x["t"] for x in g if x["ok"]]
+                bad = sum(not x["ok"] or x["kick"] for x in g)  # один невдалий раз може бути випадковим
+                out[side]["start", way, 0] = {"pct": 0, "t": sum(t) / len(t) if t else None, "fault": not t or bad * 2 > len(g)}
     return out
+
+
+def measured(kind, rec):
+    """(величина для порівняння, множник до спільної шкали). 1 на спільній шкалі - помітна різниця: 1 % обертів на ступені,
+    5 % на малому газі, 0,15 с розгону з місця. Без цього неточні виміри на малому газі переважили б точні ступені."""
+    return (rec["t"], 1 / START_TOL) if kind == "start" else (rec["rpm_eq"], BACK_TOL / LOW_TOL if kind == "low" else 1.0)
 
 
 def level(runs):
@@ -961,21 +982,41 @@ def level(runs):
     return out
 
 
-def score(assign, data):
-    """assign: місце -> uuid. Різниця сторін і осей у % для кожної ступені; None, якщо даних немає."""
-    rows, costs = [], []
+KIND_ORDER = {("step", 1): 0, ("step", -1): 1, ("low", 1): 2, ("low", -1): 3, ("start", 1): 4, ("start", -1): 5}
+
+
+def score(assign, data, keys=None):
+    """assign: місце -> uuid. Різниця сторін і осей для кожного виміру; None, якщо даних немає.
+    Чотири групи - ступені вперед, ступені назад, малий газ, рушання - мають однакову вагу. Вимір, де мотор не рушив або смикнув
+    назад, різниці не має і рахується окремо: faults."""
     sets = {p: data[u][side_of(p)] for p, u in assign.items()}
-    for d in sorted(set.intersection(*(set(s) for s in sets.values()))):
-        v = {}
-        for key in ("rpm_eq", "i_motor"):
-            x = {p: sets[p][d][key] for p in PLACES}
-            m = sum(x.values()) / 4
-            v[key] = (100 * ((x["FL"] + x["RL"]) - (x["FR"] + x["RR"])) / 2 / m,
-                      100 * (abs(x["FL"] - x["FR"]) + abs(x["RL"] - x["RR"])) / 2 / m)
-        (s, a), (si, _) = v["rpm_eq"], v["i_motor"]
-        costs.append(abs(s) + W_AXLE * a)
-        rows.append({"pct": sets["FL"][d]["pct"], "side": round(s, 2), "axle": round(a, 2), "side_i": round(si, 2)})
-    return {"cost": math.sqrt(sum(c * c for c in costs) / len(costs)), "rows": rows} if rows else None
+    common = set.intersection(*(set(x) for x in sets.values()))
+    if keys is None:
+        keys = common
+    elif not keys <= common:
+        return None
+    rows, groups, faults = [], {}, 0
+    for k in sorted(keys, key=lambda k: (KIND_ORDER[k[:2]], k[2])):
+        kind, way, _ = k
+        rec = {p: sets[p][k] for p in PLACES}
+        row = {"kind": kind, "way": way, "pct": rec["FL"]["pct"], "side": None, "axle": None, "side_i": None, "eq": None,
+               "fault": [p for p in PLACES if rec[p].get("fault")]}
+        rows.append(row)
+        if row["fault"]:
+            faults += len(row["fault"])
+            continue
+        x, scale = {p: measured(kind, rec[p])[0] for p in PLACES}, measured(kind, rec["FL"])[1]
+        unit = 1.0 if kind == "start" else 400 / sum(x.values())  # оберти - у %, час розгону - у секундах
+        s = unit * ((x["FL"] + x["RL"]) - (x["FR"] + x["RR"])) / 2
+        a = unit * (abs(x["FL"] - x["FR"]) + abs(x["RL"] - x["RR"])) / 2
+        if kind != "start":
+            i = {p: rec[p]["i_motor"] for p in PLACES}
+            row["side_i"] = round(200 * ((i["FL"] + i["RL"]) - (i["FR"] + i["RR"])) / max(0.1, sum(i.values())), 2)
+        row.update(side=round(s, 3 if kind == "start" else 2), axle=round(a, 3 if kind == "start" else 2), eq=round(s * scale, 2))
+        groups.setdefault((kind, way if kind == "step" else 0), []).append((scale * (abs(s) + W_AXLE * a)) ** 2)
+    if ("step", 1) not in groups:
+        return None
+    return {"cost": math.sqrt(sum(sum(g) / len(g) for g in groups.values()) / len(groups)), "rows": rows, "faults": faults, "keys": keys}
 
 
 def analyse(units, runs, min_gain, fixed=None):
@@ -985,27 +1026,39 @@ def analyse(units, runs, min_gain, fixed=None):
     now = score(units, data)
     if not now:
         return {"error": "Немає спільних ступенів під навантаженням для всіх чотирьох моторів. Повторіть тести з однаковими налаштуваннями."}
-    noise = []  # повторюваність: той самий мотор, два останні прогони
+    noise = []  # повторюваність: той самий мотор, два останні прогони, на спільній шкалі
     for u, rr in runs.items():
         if u in data and len(rr) > 1:
-            old = by_side(rr[1])
-            noise += [abs(100 * (r["rpm_ref"] / old[s][d]["rpm_ref"] - 1)) for s in "LR" for d, r in data[u][s].items() if d in old[s]]
+            old = by_side(dict(rr[1], extra=[dict(r, rpm_eq=r["rpm_ref"]) for r in rr[1].get("extra") or []]))
+            for s in "LR":
+                for k, r in data[u][s].items():
+                    o = old[s].get(k)
+                    if not o or k not in now["keys"] or r.get("fault") or o.get("fault"):
+                        continue
+                    if k[0] == "start":
+                        noise.append(abs(r["t"] - o["t"]) / START_TOL)
+                    else:
+                        noise.append(abs(100 * (r["rpm_ref"] / o["rpm_ref"] - 1)) * measured(k[0], r)[1])
+    noise = [n for n in noise if n > 0]  # рівно 0 - ті самі дані, взяті з попереднього прогону
     spread = round(max(noise), 2) if noise else None
     tol = max(min_gain, spread or 0)
     cand = []
     for perm in itertools.permutations(units.values()):
         a = dict(zip(units, perm))
-        s = score(a, data)
-        if s and [r["pct"] for r in s["rows"]] == [r["pct"] for r in now["rows"]]:
+        s = score(a, data, now["keys"])
+        if s:
             moves = sum(a[p] != units[p] for p in units)
             cross = sum(crosses(p, next(q for q in units if units[q] == a[p])) for p in units)
             cand.append((s["cost"], cross, moves, a, s))
-    low = min(c[0] for c in cand)
+    calm = min(c[4]["faults"] for c in cand)  # спершу - щоб мотори рушали, потім - найменша різниця
+    good = [c for c in cand if c[4]["faults"] == calm]
+    low = min(c[0] for c in good)
     # виграш, менший за похибку, не вартий переставляння: серед рівноцінних беремо найменше роботи
-    pick = [c for c in cand if c[3] == fixed] or [c for c in cand if c[0] <= low + tol]  # розпочату перестановку не міняємо
+    pick = [c for c in cand if c[3] == fixed] or [c for c in good if c[0] <= low + tol]  # розпочату перестановку не міняємо
     _, cross, moves, best, bs = min(pick, key=lambda c: (c[1], c[2], c[0]))
     back = {u: p for p, u in units.items()}
-    return {"now": now, "best": bs, "assign": best, "spread": spread, "tol": round(tol, 2), "both_ways": len(cand) == 24, "variants": len(cand),
+    out = lambda s: {k: s[k] for k in ("cost", "rows", "faults")}
+    return {"now": out(now), "best": out(bs), "assign": best, "spread": spread, "tol": round(tol, 2), "both_ways": len(cand) == 24, "variants": len(cand),
             "moves": [{"uuid": best[p], "from": back[best[p]], "to": p, "cross": crosses(p, back[best[p]])} for p in PLACES if best[p] != units[p]]}
 
 
@@ -1071,7 +1124,10 @@ class LoadStand:
         """Запам'ятати рекомендацію. Перестановку, яку вже почали виконувати, не чіпаємо."""
         b, m = self.board(vehicle), self.meta(vehicle)
         a = b["analysis"]
-        if a and not a.get("error") and not b["active"]:
+        if b["partial"] and not b["active"]:
+            m["plan"] = None  # підбір лише за частиною вимірів ще не рекомендація
+            self.save_meta(vehicle, m)
+        elif a and not a.get("error") and not b["active"]:
             a = analyse(b["raw_units"], b["good"], self.cfg["min_gain"])
             m["plan"] = {"time": now_iso(), "from": b["raw_units"], "assign": a["assign"]} if a["moves"] else None
             self.save_meta(vehicle, m)
@@ -1249,6 +1305,8 @@ class LoadStand:
             elif b["active"] and (b["done"] or self.meta(vehicle)["plan"].get("bad")):
                 return "Частину моторів уже перекалібровано для нових місць: завершіть розставлення, інакше два ESC опиняться на одному місці"
             m = self.meta(vehicle)
+            if on and b["partial"]:
+                return "Місця підбираються за всіма вимірами. Спочатку випробуйте рух назад, малий газ і рушання: " + ", ".join(NAMES[p].lower() for p in b["partial"])
             if not m["plan"]:
                 return "Переставляти нічого не потрібно" if on else ""
             m["plan"].pop("started", None)
@@ -1568,12 +1626,10 @@ class LoadStand:
         out["uncal"] = [p for p in PLACES if not out["units"][p]["setup"]]
         out["unfinished"] = [{"uuid": j["uuid"], "place": j["place"], "stage": j["stage"], "time": j["time"],
                               "results": j.get("state", {}).get("results", [])} for j in self.journals(vehicle)]
-        backs = {}  # найновіший прогін із рухом назад, зроблений з дротами тієї сторони, де мотор стоїть
-        for p, u in units.items():
-            r = next((r for r in good.get(u, []) if any(x["side"] == side_of(p) for x in r["extra"])), None)
-            if r:
-                backs[u] = r
-        out["back"] = back_board(units, level(backs)) if backs else {"missing": [p for p in PLACES if units[p] in good], "motors": {}, "rows": []}
+        backs = {u: lev[u] for p, u in units.items() if u in lev and any(x["side"] == side_of(p) for x in lev[u]["extra"])}
+        out["back"] = back_board(units, backs)
+        # мотори, у яких не вистачає частини вимірів: доки їх немає, підбір попередній і розставлення не починаємо
+        out["partial"] = [p for p in PLACES if units[p] in lev and units[p] not in backs] if self.cfg["back"] and not active else []
         if not missing:
             out["analysis"] = analyse(units, good, self.cfg["min_gain"], m["plan"]["assign"] if active else None)
         return out
@@ -1582,10 +1638,14 @@ class LoadStand:
         f = io.StringIO()
         w = csv.writer(f, delimiter=";")
         w.writerow(["Борт", "Місце", "UUID", "Час", "Результат", "Дроти", "Ступінь, %", "duty", "об/хв", "об/хв зведені", "I мотора, А",
-                    "I батареї, А", "Батарея, В", "P батареї, Вт", "Момент (оцінка), Нм", "ККД (оцінка), %", "Під навантаженням"])
+                    "I батареї, А", "Батарея, В", "P батареї, Вт", "Момент (оцінка), Нм", "ККД (оцінка), %", "Під навантаженням", "Вимір", "Напрямок", "Розгін з місця, с", "Ривок"])
         dec = lambda v: "" if v is None else str(v).replace(".", ",")
         for r in list_load(self.root, vehicle):
-            for x in r["results"]:
+            for x in r["results"] + r["extra"]:
                 w.writerow([vehicle, NAMES[r["place"]], r["uuid"], r["time"], r["overall"], {"L": "ліва", "R": "права"}.get(x.get("side"), ""),
-                            *(dec(x.get(k)) for k in ("pct", "duty", "rpm", "rpm_ref", "i_motor", "i_in", "vin", "p_in", "torque", "eff")), "так" if x["loaded"] else "ні"])
+                            *(dec(x.get(k)) for k in ("pct", "duty", "rpm", "rpm_ref", "i_motor", "i_in", "vin", "p_in", "torque", "eff")), "так" if x["loaded"] else "ні",
+                            "малий газ" if x.get("low") else "ступінь", WAY_UA[x.get("way", 1)], "", ""])
+            for x in r["starts"]:
+                w.writerow([vehicle, NAMES[r["place"]], r["uuid"], r["time"], r["overall"], {"L": "ліва", "R": "права"}[x["side"]], START_GAS, "", dec(x["rpm"]), "",
+                            dec(x["i_max"]), *[""] * 6, "рушання", WAY_UA[x["way"]], dec(x["t"]) if x["ok"] else "не рушив", "так" if x["kick"] else "ні"])
         return "\ufeff" + f.getvalue()
